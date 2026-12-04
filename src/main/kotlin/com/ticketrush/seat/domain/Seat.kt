@@ -13,11 +13,18 @@ import jakarta.persistence.Id
 import jakarta.persistence.JoinColumn
 import jakarta.persistence.ManyToOne
 import jakarta.persistence.Table
+import jakarta.persistence.UniqueConstraint
 import jakarta.persistence.Version
 import java.math.BigDecimal
 
 @Entity
-@Table(name = "seats")
+@Table(
+    name = "seats",
+    // 같은 콘서트에 같은 위치의 좌석이 두 행으로 생기면 그 자체로 중복 판매가 가능해지므로 DB에서 먼저 막는다.
+    uniqueConstraints = [
+        UniqueConstraint(name = "uk_seats_position", columnNames = ["concert_id", "section", "seat_row", "number"]),
+    ],
+)
 class Seat(
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "concert_id", nullable = false)
