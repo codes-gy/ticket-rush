@@ -1,50 +1,43 @@
 # 🎫 ticket-rush
 
-실시간 콘서트 티켓팅 시스템 — 백엔드 채용 포트폴리오용 프로젝트입니다.
+> 콘서트별 Redis ZSET 대기열과, TTL이 곧 "입장 허용 상태"인 입장 토큰까지 구현한 실시간 티켓팅 백엔드입니다. 좌석 선점(동시성 제어)·결제는 아직 구현 전입니다.
 
+<!-- TODO: 시연 GIF/스크린샷 추가 (아직 없음) -->
+
+실시간 콘서트 티켓팅 시스템 — 백엔드 채용 포트폴리오용 프로젝트입니다.
 전체 기획 배경, 핵심 시나리오, 기술적 과제와 해결 전략, 개발 로드맵은 [`PLANNING.md`](./PLANNING.md)를 참고해주세요.
 
 ---
 
-## 기술 스택
+## 맡은 부분
 
-- **Language/Framework**: Kotlin, Spring Boot 3.3, Spring Data JPA, Spring Security
-- **Database**: PostgreSQL
-- **Cache**: Redis
-- **Auth**: JWT (jjwt), BCrypt
-- **Build**: Gradle (Kotlin DSL)
-
-> Redisson(분산 락)은 아직 사용하는 코드가 없어 의존성에 포함하지 않았습니다.
-> `PLANNING.md`의 좌석 선점 단계를 구현할 때 추가할 예정입니다.
+개인 프로젝트입니다. 기획(`PLANNING.md`)과 백엔드 구현(회원/인증, 콘서트·좌석 CRUD, 대기열 모듈)을 직접 했습니다.
 
 ---
 
-## 로컬 개발 환경 설정
+## 핵심 문제와 해결
 
-### 1. 인프라 실행 (PostgreSQL + Redis)
-```bash
-docker compose up -d
-```
+| 문제 | 해결 (ADR) | 결과 (문제 해결 기록) |
+| :--- | :--- | :--- |
+| 원본 `waiting-api`는 입장 허용 여부를 Redis Set 멤버십으로 판단해, 토큰이 만료돼도 영원히 "허용됨"으로 남음 | 허용 Set을 없애고 사용자별 입장 토큰 키의 TTL을 허용 상태의 유일한 근거로 사용 ([ADR 0001](./docs/adr/0001-entry-token-ttl-as-admission-state.md)) | [만료되지 않는 입장 허용 상태](./docs/troubleshooting/admission-state-never-expires.md) — 자동 테스트·수치 측정은 아직 없음 |
+| 대기열을 콘서트별로 나누면서 스케줄러가 어떤 콘서트를 처리할지 알아야 함 | 콘서트별 ZSET + 대기열이 생긴 콘서트 ID만 모으는 Set + 고정 주기 스케줄러 ([ADR 0002](./docs/adr/0002-per-concert-zset-queue-with-fixed-rate-scheduler.md)) | 처리량·지연 미측정 |
 
-### 2. Gradle Wrapper 생성 (최초 1회)
-이 저장소에는 아직 Gradle Wrapper(`gradlew`)가 커밋되어 있지 않습니다. 로컬에 Gradle이 설치되어
-있다면 아래 명령으로 한 번만 생성해주세요 (이후 `gradlew`, `gradlew.bat`, `gradle/wrapper/` 가
-생성되며, 커밋해두면 다음부터는 이 과정이 필요 없습니다).
-```bash
-gradle wrapper --gradle-version 8.10
-```
-IntelliJ IDEA로 프로젝트를 열면 이 과정 없이도 IDE가 자동으로 처리해줍니다.
+> 이 저장소의 핵심 과제인 **좌석 중복 판매 방지(좌석 선점)** 는 아직 구현하지 않았습니다. 아래 "알려진 한계"를 참고해주세요.
 
-### 3. 애플리케이션 실행
-```bash
-./gradlew bootRun
-```
-기동 후 `http://localhost:8080/health` 로 정상 기동 여부를 확인할 수 있습니다.
+---
 
-### 4. 테스트 실행
-```bash
-./gradlew test
-```
+## 기술 스택과 고른 이유
+
+| 영역 | 기술 | 고른 이유 |
+| :--- | :--- | :--- |
+| Language/Framework | Kotlin, Spring Boot 3.3, Spring Data JPA, Spring Security | 이전 프로젝트(`smart-order`)와 같은 스택을 이어서 사용 (`PLANNING.md` 3장) |
+| Database | PostgreSQL | 좌석/예약/결제처럼 정합성이 중요한 데이터를 관계형 DB로 관리 |
+| Cache/Queue | Redis | 대기열 순번을 ZSET으로 관리 (`waiting-api` 설계 재사용), 입장 토큰 TTL |
+| Auth | JWT (jjwt 0.12), BCrypt | 세션 없는(STATELESS) API 인증 |
+| Build | Gradle 8.10 (Kotlin DSL, Wrapper 포함), JDK 21 toolchain | |
+
+> Redisson(분산 락)은 아직 사용하는 코드가 없어 의존성에 포함하지 않았습니다.
+> `PLANNING.md`의 좌석 선점 단계를 구현할 때 추가할 예정입니다.
 
 ---
 
@@ -71,11 +64,9 @@ src/main/kotlin/com/ticketrush/
 `infrastructure`(레포지토리) 4개 하위 패키지로 구성됩니다. `reservation`/`payment`는 아직
 엔티티만 있고 나머지 계층은 해당 기능을 구현하는 단계에서 추가됩니다.
 
----
+### 현재 진행 상태
 
-## 현재 진행 상태
-
-`PLANNING.md` 로드맵 기준 **2단계(대기열 모듈) 완료**
+`PLANNING.md` 로드맵 기준 **2단계(대기열 모듈)까지 작성**
 
 - 회원가입/로그인 (JWT 발급, BCrypt 비밀번호 해시)
 - 콘서트 등록(관리자)/목록·상세 조회(공개)
@@ -117,4 +108,56 @@ src/main/kotlin/com/ticketrush/
 `waiting-api` 원본 설계와 달리, "입장 허용" 상태를 별도의 Set으로 관리하지 않고 **입장 토큰
 자체의 Redis TTL을 허용 상태의 유일한 근거로 사용**합니다. 원본은 허용 여부를 Set 멤버십으로
 판단했는데, Set 멤버는 개별 TTL을 가질 수 없어서 토큰이 만료된 뒤에도 영원히 "허용됨" 상태로
-남는 문제가 있었습니다.
+남는 문제가 있었습니다. 자세한 내용은 [ADR 0001](./docs/adr/0001-entry-token-ttl-as-admission-state.md)을 참고해주세요.
+
+---
+
+## 실행 방법
+
+### 1. 인프라 실행 (PostgreSQL + Redis)
+```bash
+docker compose up -d
+```
+
+### 2. 환경변수 (선택)
+로컬 개발은 `application.yml`의 기본값으로 바로 동작합니다. 운영처럼 값을 바꾸려면
+[`.env.example`](./.env.example)을 참고해 환경변수로 넘겨주세요. Spring Boot는 `.env` 파일을
+자동으로 읽지 않으므로, 셸에서 `export` 하거나 IDE 실행 설정에 넣어야 합니다.
+`JWT_SECRET`은 운영에서 반드시 바꿔야 합니다.
+
+### 3. 애플리케이션 실행
+Gradle Wrapper가 저장소에 포함되어 있어 Gradle을 따로 설치할 필요가 없습니다 (JDK 21 필요).
+```bash
+./gradlew bootRun
+```
+기동 후 `http://localhost:8080/health` 로 정상 기동 여부를 확인할 수 있습니다.
+
+---
+
+## 테스트 실행 방법
+
+```bash
+docker compose up -d   # 테스트도 PostgreSQL/Redis가 떠 있어야 합니다
+./gradlew test
+```
+
+현재 테스트는 스프링 컨텍스트 로드 확인(`TicketRushApplicationTests.contextLoads`) 1개뿐입니다.
+대기열 로직에 대한 자동 테스트는 아직 없습니다.
+
+---
+
+## 알려진 한계와 다음 계획
+
+- **좌석 선점(Seat Hold)은 구현되지 않았습니다.** `Seat`에 `HELD` 상태와 `@Version`(낙관적 락) 컬럼만
+  있고, 선점 API·분산 락·선점 만료 처리는 없습니다. 따라서 "좌석 중복 판매 방지"는 아직 이 저장소에서
+  검증되지 않았습니다. (`PLANNING.md` 3단계)
+- 결제·예약은 엔티티만 있고 API가 없습니다. (`PLANNING.md` 4단계)
+- 입장 토큰을 검증하는 API가 아직 없습니다. 토큰은 발급만 되고, 좌석 선점 단계에서 사용할 예정입니다.
+- 부하 테스트(k6)는 아직 하지 않았습니다. 처리량·지연 수치는 미측정입니다.
+- 대기열은 Redis 명령을 여러 번 나눠 호출합니다(예: `ZPOPMIN` 후 토큰 `SET`). 이 사이에 장애가 나면
+  꺼낸 사용자가 대기열과 허용 상태 양쪽에서 빠질 수 있습니다.
+- 현재 `main`의 일부 컨트롤러 KDoc에 `/api/concerts/**` 같은 표기가 있어 Kotlin이 중첩 주석으로
+  해석해 `compileKotlin`이 "Unclosed comment"로 실패합니다. 이 수정과 대기열 원자성 보강은
+  별도 PR(#2)에서 진행 중입니다.
+- `ddl-auto: update`를 쓰고 있습니다. 스키마가 안정되면 Flyway/Liquibase로 옮길 예정입니다.
+- ADMIN 계정 시딩 수단이 없습니다 (위 API 목록 참고).
