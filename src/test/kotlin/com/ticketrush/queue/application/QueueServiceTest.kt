@@ -1,7 +1,10 @@
 package com.ticketrush.queue.application
 
+import com.ticketrush.common.exception.ForbiddenException
 import com.ticketrush.common.exception.NotFoundException
 import com.ticketrush.concert.application.ConcertService
+import com.ticketrush.concert.domain.Concert
+import com.ticketrush.concert.domain.ConcertStatus
 import com.ticketrush.queue.infrastructure.QueueRedisKeys
 import com.ticketrush.queue.presentation.QueueStatus
 import org.assertj.core.api.Assertions.assertThat
@@ -11,12 +14,15 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.mockito.ArgumentMatchers.anyLong
+import org.mockito.Mockito.doReturn
 import org.mockito.Mockito.doThrow
 import org.mockito.Mockito.mock
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory
 import org.springframework.data.redis.core.RedisTemplate
 import org.springframework.data.redis.serializer.StringRedisSerializer
+import java.time.LocalDateTime
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -68,12 +74,23 @@ class QueueServiceTest {
     fun setUp() {
         flushTestDatabase()
         concertService = mock(ConcertService::class.java)
+        doReturn(concert(ticketOpenAt = LocalDateTime.now().minusMinutes(1))).`when`(concertService).getConcertOrThrow(anyLong())
         properties = QueueProperties().apply {
             allowBatchSize = 2
             entryTokenTtlMinutes = 5
         }
         queueService = QueueService(redisTemplate, properties, concertService)
     }
+
+    private fun concert(ticketOpenAt: LocalDateTime, status: ConcertStatus = ConcertStatus.SCHEDULED) =
+        Concert(
+            title = "t",
+            artist = "a",
+            venue = "v",
+            performedAt = LocalDateTime.now().plusDays(30),
+            ticketOpenAt = ticketOpenAt,
+            status = status,
+        )
 
     private fun flushTestDatabase() {
         redisTemplate.execute { connection -> connection.serverCommands().flushDb() }
@@ -98,6 +115,27 @@ class QueueServiceTest {
 
         assertThatThrownBy { queueService.register(999, 10) }.isInstanceOf(NotFoundException::class.java)
         assertThat(redisTemplate.hasKey(QueueRedisKeys.waitKey(999))).isFalse()
+    }
+
+    @Test
+    fun `티켓 오픈 시각 전에는 대기열에 등록할 수 없다`() {
+        doReturn(concert(ticketOpenAt = LocalDateTime.now().plusHours(1))).`when`(concertService).getConcertOrThrow(5)
+
+        assertThatThrownBy { queueService.register(5, 10) }.isInstanceOf(ForbiddenException::class.java)
+        assertThat(redisTemplate.hasKey(QueueRedisKeys.waitKey(5))).isFalse()
+        assertThat(redisTemplate.opsForSet().isMember(QueueRedisKeys.ACTIVE_CONCERTS_KEY, "5")).isFalse()
+    }
+
+    @Test
+    fun `매진되었거나 종료된 콘서트에는 대기열에 등록할 수 없다`() {
+        val past = LocalDateTime.now().minusHours(1)
+        doReturn(concert(past, ConcertStatus.SOLD_OUT)).`when`(concertService).getConcertOrThrow(6)
+        doReturn(concert(past, ConcertStatus.CLOSED)).`when`(concertService).getConcertOrThrow(7)
+
+        assertThatThrownBy { queueService.register(6, 10) }.isInstanceOf(ForbiddenException::class.java)
+        assertThatThrownBy { queueService.register(7, 10) }.isInstanceOf(ForbiddenException::class.java)
+        assertThat(redisTemplate.hasKey(QueueRedisKeys.waitKey(6))).isFalse()
+        assertThat(redisTemplate.hasKey(QueueRedisKeys.waitKey(7))).isFalse()
     }
 
     @Test

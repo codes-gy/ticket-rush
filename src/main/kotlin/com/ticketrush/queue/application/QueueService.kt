@@ -1,5 +1,6 @@
 package com.ticketrush.queue.application
 
+import com.ticketrush.common.exception.ForbiddenException
 import com.ticketrush.concert.application.ConcertService
 import com.ticketrush.queue.infrastructure.QueueRedisKeys
 import com.ticketrush.queue.infrastructure.QueueRedisScripts
@@ -9,6 +10,7 @@ import org.springframework.data.redis.core.RedisTemplate
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
 import java.time.Duration
+import java.time.LocalDateTime
 import java.util.UUID
 
 /**
@@ -27,7 +29,10 @@ class QueueService(
      * 이미 허용된 사용자가 다시 대기열에 들어가는 일이 없도록 한다.
      */
     fun register(concertId: Long, userId: Long): QueueStatusResponse {
-        concertService.getConcertOrThrow(concertId) // 존재하지 않는 콘서트면 여기서 404
+        val concert = concertService.getConcertOrThrow(concertId) // 존재하지 않는 콘서트면 여기서 404
+        if (!concert.isQueueOpen(LocalDateTime.now())) {
+            throw ForbiddenException("아직 티켓 오픈 전이거나 판매가 끝난 콘서트입니다. (id=$concertId)")
+        }
 
         redisTemplate.execute(
             QueueRedisScripts.REGISTER,
