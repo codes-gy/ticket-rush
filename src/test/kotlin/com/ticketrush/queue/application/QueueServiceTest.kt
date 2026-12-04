@@ -78,6 +78,7 @@ class QueueServiceTest {
         properties = QueueProperties().apply {
             allowBatchSize = 2
             entryTokenTtlMinutes = 5
+            allowIntervalMs = 3000
         }
         queueService = QueueService(redisTemplate, properties, concertService)
     }
@@ -136,6 +137,18 @@ class QueueServiceTest {
         assertThatThrownBy { queueService.register(7, 10) }.isInstanceOf(ForbiddenException::class.java)
         assertThat(redisTemplate.hasKey(QueueRedisKeys.waitKey(6))).isFalse()
         assertThat(redisTemplate.hasKey(QueueRedisKeys.waitKey(7))).isFalse()
+    }
+
+    @Test
+    fun `서버가 여러 대여도 한 주기에는 한 대만 입장 처리를 한다`() {
+        (1L..6L).forEach { queueService.register(concertId, it) }
+        val otherInstance = QueueService(redisTemplate, properties, concertService)
+
+        queueService.allowNextBatch()
+        otherInstance.allowNextBatch() // 같은 주기 안에서 다른 인스턴스가 실행돼도 건너뛰어야 한다
+
+        val allowed = (1L..6L).count { queueService.getStatus(concertId, it).status == QueueStatus.ALLOWED }
+        assertThat(allowed).isEqualTo(2) // 배치 크기 2 x 1회
     }
 
     @Test

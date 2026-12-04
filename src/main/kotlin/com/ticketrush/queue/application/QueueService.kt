@@ -23,6 +23,9 @@ class QueueService(
     private val queueProperties: QueueProperties,
     private val concertService: ConcertService,
 ) {
+    /** 게이트 키 값으로 남겨, 어느 인스턴스가 이번 주기를 처리했는지 확인할 수 있게 한다. */
+    private val instanceId = UUID.randomUUID().toString()
+
     /**
      * 대기열 등록. 이미 대기 중이거나 이미 허용된 사용자가 다시 호출해도 상태만 그대로 반환한다 (멱등).
      * "허용 여부 확인 -> ZADD"를 Lua 스크립트로 묶어, 확인과 등록 사이에 스케줄러가 끼어들어
@@ -85,9 +88,14 @@ class QueueService(
      * 각 콘서트 대기열의 상위 [QueueProperties.allowBatchSize]명을 입장 허용시킨다.
      * 원본 waiting-api는 전역 대기열 하나만 처리했지만, 여기서는 대기열이 생성된 모든 콘서트를
      * ACTIVE_CONCERTS_KEY로 추적해서 각각 처리한다. 대기열이 빈 콘서트는 스크립트가 Set에서 제거한다.
+     *
+     * 서버를 여러 대 띄우면 모든 인스턴스의 스케줄러가 같은 주기로 돈다. 먼저 SET NX로 이번 주기의 게이트 키를
+     * 잡은 인스턴스만 처리해서, 대수와 상관없이 입장 속도가 "주기당 allowBatchSize명"으로 유지되게 한다.
      */
     @Scheduled(fixedRateString = "\${queue.allow-interval-ms:3000}")
     fun allowNextBatch() {
+        if (!tryAcquireSchedulerGate()) return
+
         val activeConcertIds = redisTemplate.opsForSet().members(QueueRedisKeys.ACTIVE_CONCERTS_KEY) ?: emptySet()
 
         activeConcertIds.forEach { concertIdRaw ->
@@ -99,6 +107,16 @@ class QueueService(
             }
             allowNextBatch(concertId)
         }
+    }
+
+    /**
+     * 게이트 TTL은 주기의 90%로 잡는다. 같은 인스턴스의 다음 실행(1주기 뒤)에는 이미 풀려 있고,
+     * 다른 인스턴스가 같은 주기 안에 실행되면 막힌다. 처리 도중 서버가 죽어도 TTL이 지나면 풀린다.
+     */
+    private fun tryAcquireSchedulerGate(): Boolean {
+        val gateTtl = Duration.ofMillis((queueProperties.allowIntervalMs * 9 / 10).coerceAtLeast(1))
+        return redisTemplate.opsForValue()
+            .setIfAbsent(QueueRedisKeys.SCHEDULER_GATE_KEY, instanceId, gateTtl) == true
     }
 
     /** 한 콘서트의 상위 N명을 원자적으로 꺼내 입장 토큰을 발급하고, 허용된 userId 목록을 반환한다. */

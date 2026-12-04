@@ -29,4 +29,7 @@ object QueueRedisKeys {
      * 대기열이 비면(스케줄러가 마지막 인원을 꺼내거나 마지막 인원이 이탈하면) 이 Set에서 제거된다.
      */
     const val ACTIVE_CONCERTS_KEY = "queue:active-concerts"
+
+    /** 여러 인스턴스 중 한 대만 이번 주기의 입장 처리를 하도록 잡는 게이트 키 (SET NX PX). */
+    const val SCHEDULER_GATE_KEY = "queue:scheduler-gate"
 }
