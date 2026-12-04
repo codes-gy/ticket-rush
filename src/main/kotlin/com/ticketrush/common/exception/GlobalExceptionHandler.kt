@@ -1,5 +1,6 @@
 package com.ticketrush.common.exception
 
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.MethodArgumentNotValidException
@@ -18,6 +19,14 @@ class GlobalExceptionHandler {
     @ExceptionHandler(ConflictException::class)
     fun handleConflict(e: ConflictException): ResponseEntity<ErrorResponse> =
         ResponseEntity.status(HttpStatus.CONFLICT).body(ErrorResponse(e.message ?: "이미 존재하는 리소스입니다."))
+
+    /**
+     * "먼저 확인하고 저장" 사이에 다른 요청이 끼어들면(동시 회원가입, 같은 좌석 중복 등록 등)
+     * 마지막 방어선인 DB 유니크 제약에서 막힌다. 이 경우는 서버 오류가 아니라 중복 요청이므로 409로 응답한다.
+     */
+    @ExceptionHandler(DataIntegrityViolationException::class)
+    fun handleDataIntegrityViolation(e: DataIntegrityViolationException): ResponseEntity<ErrorResponse> =
+        ResponseEntity.status(HttpStatus.CONFLICT).body(ErrorResponse("이미 존재하는 데이터와 충돌합니다."))
 
     @ExceptionHandler(UnauthorizedException::class)
     fun handleUnauthorized(e: UnauthorizedException): ResponseEntity<ErrorResponse> =
