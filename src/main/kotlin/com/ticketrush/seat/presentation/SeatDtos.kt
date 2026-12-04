@@ -9,6 +9,7 @@ import jakarta.validation.constraints.NotEmpty
 import jakarta.validation.constraints.NotNull
 import jakarta.validation.constraints.Positive
 import java.math.BigDecimal
+import java.time.LocalDateTime
 
 data class SeatCreateItem(
     @field:NotBlank(message = "구역은 필수입니다.")
@@ -44,7 +45,11 @@ data class SeatResponse(
     val status: SeatStatus,
 ) {
     companion object {
-        fun from(seat: Seat): SeatResponse =
+        /**
+         * [held]는 선점 전략이 판단한 "지금 유효한 선점 여부"다. Redis 전략은 선점 중에도 DB status가 AVAILABLE이고,
+         * DB 전략은 만료된 선점이 정리 전까지 HELD로 남아 있으므로 DB status를 그대로 쓰지 않는다.
+         */
+        fun from(seat: Seat, held: Boolean = seat.status == SeatStatus.HELD): SeatResponse =
             SeatResponse(
                 id = requireNotNull(seat.id),
                 section = seat.section,
@@ -52,7 +57,19 @@ data class SeatResponse(
                 number = seat.number,
                 grade = seat.grade,
                 price = seat.price,
-                status = seat.status,
+                status = when {
+                    seat.status == SeatStatus.SOLD -> SeatStatus.SOLD
+                    held -> SeatStatus.HELD
+                    else -> SeatStatus.AVAILABLE
+                },
             )
     }
 }
+
+data class SeatHoldResponse(
+    val seatId: Long,
+    val concertId: Long,
+    val userId: Long,
+    /** 이 시각까지 결제(예약 확정)하지 않으면 선점이 풀린다. */
+    val expiresAt: LocalDateTime,
+)

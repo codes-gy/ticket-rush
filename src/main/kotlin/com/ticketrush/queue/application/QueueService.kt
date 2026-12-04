@@ -69,6 +69,19 @@ class QueueService(
         }
     }
 
+    /**
+     * 좌석 선점 전에, 이 사용자가 해당 콘서트 대기열을 통과해 받은 유효한 입장 토큰을 갖고 있는지 확인한다.
+     * 역방향 키(queue:entry-token:{token})의 값이 "{concertId}:{userId}"와 같아야 한다. 토큰이 만료됐거나
+     * 이탈(leave)로 지워졌거나, 다른 사용자/다른 콘서트의 토큰이면 403.
+     */
+    fun verifyEntryToken(concertId: Long, userId: Long, token: String?) {
+        if (token.isNullOrBlank()) throw ForbiddenException("입장 토큰이 필요합니다. 대기열을 먼저 통과해주세요.")
+        val owner = redisTemplate.opsForValue().get(QueueRedisKeys.entryTokenKey(token))
+        if (owner != "$concertId:$userId") {
+            throw ForbiddenException("유효하지 않거나 만료된 입장 토큰입니다.")
+        }
+    }
+
     /** 대기열 이탈. 입장 허용 상태였다면 토큰과 역방향 키(entryTokenKey)까지 함께 삭제한다. */
     fun leave(concertId: Long, userId: Long) {
         redisTemplate.execute(
