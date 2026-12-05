@@ -1,6 +1,6 @@
 # 🎫 ticket-rush
 
-> 같은 좌석에 동시 요청 1,000건을 보내도 정확히 1건만 선점되는 것을 Redis `SET NX PX`·DB 조건부 UPDATE 두 방식 모두 통합 테스트로 확인하고, k6로 두 방식을 비교해 Redis 방식을 기본값으로 고른 실시간 티켓팅 백엔드입니다. 결제는 아직 목업도 없이 "즉시 확정"으로 대신합니다.
+> 같은 좌석에 동시 요청 1,000건을 보내도 정확히 1건만 선점되는 것을 Redis `SET NX PX`·DB 조건부 UPDATE 두 방식 모두 통합 테스트로 확인하고, k6로 두 방식을 비교해 Redis 방식을 기본값으로 고른 실시간 티켓팅 백엔드입니다. 결제는 인터페이스 뒤의 가짜 PG로 "요청 → 승인 → 확정"을 거치며, 동시 승인 10건에도 PG 승인 호출이 1번뿐인 것을 테스트로 확인했습니다.
 
 <!-- TODO: 시연 GIF/스크린샷 추가 (아직 없음) -->
 
@@ -26,6 +26,9 @@
 | 서버를 N대 띄우면 입장 스케줄러도 N번 돌아 입장 속도가 N배 | 주기마다 Redis 게이트 키 `SET NX PX` ([ADR 0006](./docs/adr/0006-queue-scheduler-gate-key.md)) | [인스턴스 2개 동시 실행 시 4명 → 2명](./docs/troubleshooting/queue-scheduler-runs-on-every-instance.md) |
 | 티켓 오픈 전에도 줄을 서고 입장 토큰을 받음 | `Concert.isQueueOpen`으로 오픈 시각·매진/종료 확인, 403 | [기록](./docs/troubleshooting/queue-open-before-ticket-open.md) |
 | 같은 좌석을 두 번 등록하면 두 행이 생김 | `(concert_id, section, seat_row, number)` 유니크 제약 + 409 | [기록](./docs/troubleshooting/seat-duplicate-registration.md) |
+| 결제 없이 예약이 확정됨, 결제 재시도 시 중복 결제·중복 승인 위험 | 결제 요청(금액 = 좌석 가격 검증, `(user_id, Idempotency-Key)` 유니크) → 승인(`approval_started_at` 조건부 UPDATE로 PG 1회) → 확정, 실패·타임아웃 시 PG 취소 + 선점 해제 ([ADR 0008](./docs/adr/0008-payment-flow-fake-gateway-idempotency.md)) | 동시 요청 20건 → 결제 1건, 동시 승인 10건 → PG 호출 1번, PG 타임아웃 300ms → 1초 안에 실패·취소·해제 ([결제 상태 enum과 DB 제약](./docs/troubleshooting/payment-status-check-constraint.md)) |
+| 확정 직전 선점 만료 틈 (4차 리뷰) | 확인 + 연장을 한 번에(`claimForConfirm`) ([ADR 0007](./docs/adr/0007-seat-hold-redis-set-nx.md)) | [두 전략 모두 재현 테스트 실패 → 통과](./docs/troubleshooting/hold-expires-during-confirm.md) |
+| 선점 충돌·대기열 길이·결제 실패 사유를 운영 중에 볼 수 없음 | Actuator + Micrometer Prometheus 지표, JSON 로그 ([ADR 0009](./docs/adr/0009-observability-actuator-prometheus-json-logs.md)) | `ObservabilityTest`로 지표 증가·노출과 JSON 출력 확인 |
 | 같은 이메일 동시 가입 시 500 | DB 유니크 위반을 전역 핸들러에서 409로 | [20건 동시 → 201 1건, 409 19건](./docs/troubleshooting/signup-race-returns-500.md) |
 
 ---
@@ -39,6 +42,7 @@
 | Cache/Queue | Redis | 대기열 순번을 ZSET으로 관리 (`waiting-api` 설계 재사용), 입장 토큰 TTL, 좌석 선점 키(`SET NX PX`) |
 | Auth | JWT (jjwt 0.12), BCrypt | 세션 없는(STATELESS) API 인증 |
 | Build | Gradle 8.10 (Kotlin DSL, Wrapper 포함), JDK 21 toolchain | |
+| Observability | Spring Boot Actuator, Micrometer Prometheus, logstash-logback-encoder | Boot 기본 지원 지표 체계, 3.3에는 내장 구조화 로그가 없어 JSON 인코더 추가 |
 | Load test | Grafana k6 (Docker `grafana/k6:1.0.0`) | 로컬 설치 없이 같은 Docker 네트워크에서 실행 |
 
 > `PLANNING.md`는 좌석 선점에 Redisson 분산 락을 제안했지만, 검토 후 쓰지 않았습니다. 좌석 하나를 잡는 일은 Redis 명령 하나(`SET NX PX`)로
@@ -61,18 +65,18 @@ src/main/kotlin/com/ticketrush/
 ├── seat/                        # 좌석 (domain, application, presentation, infrastructure)
 ├── queue/                       # 대기열 (application, presentation, infrastructure — DB 미영속, Redis만 사용)
 ├── seat/application/hold/       # 좌석 선점: SeatHoldService + SeatHoldStrategy(redis | db)
-├── reservation/                 # 예약 확정 (선점자만, 결제는 아직 즉시 확정으로 대신)
-├── payment/domain/              # 결제 (엔티티만 존재, 아직 기능 미구현)
+├── reservation/                 # 예약 (결제 승인 시 CONFIRMED)
+├── payment/                     # 결제 요청·승인, PaymentGateway(가짜 PG 어댑터)
 └── health/                     # 헬스체크
 ```
 
 각 도메인 패키지는 `domain`(엔티티), `application`(서비스), `presentation`(컨트롤러/DTO),
-`infrastructure`(레포지토리) 4개 하위 패키지로 구성됩니다. `payment`는 아직 엔티티만 있습니다.
+`infrastructure`(레포지토리) 4개 하위 패키지로 구성됩니다.
 부하 테스트 스크립트는 `load-test/`에 있습니다.
 
 ### 현재 진행 상태
 
-`PLANNING.md` 로드맵 기준 **3단계(좌석 선점 동시성 제어)까지 작성**, 4단계(결제)는 예약 즉시 확정으로 대신
+`PLANNING.md` 로드맵 기준 **4단계(결제, 가짜 PG)까지 작성**
 
 - 회원가입/로그인 (JWT 발급, BCrypt 비밀번호 해시)
 - 콘서트 등록(관리자)/목록·상세 조회(공개)
@@ -80,9 +84,10 @@ src/main/kotlin/com/ticketrush/
 - `/api/admin/**`는 `ROLE_ADMIN`만 접근 가능하도록 Spring Security로 보호
 - **콘서트별 대기열 진입/순번 조회/이탈** (`waiting-api`의 Redis ZSET 설계를 포팅 및 확장, 티켓 오픈 시각 확인)
 - **좌석 선점/해제** (대기열 입장 토큰 필요, TTL 5분, `seat-hold.strategy=redis|db`)
-- **예약 확정** (선점한 본인만, 좌석 `SOLD` 전환 + 좌석당 유효 예약 1개 유니크)
+- **결제 요청·승인 → 예약 확정** (선점한 본인만, 금액 검증, 멱등성 키, 실패·타임아웃 시 선점 해제)
+- **관측성**: `/actuator/health`, `/actuator/prometheus`, JSON 로그
 
-결제(목업 PG)·예약 조회/취소·SSE는 아직 구현 전입니다.
+예약 조회/취소·SSE는 아직 구현 전입니다.
 
 ### API 목록
 
@@ -98,7 +103,9 @@ src/main/kotlin/com/ticketrush/
 | DELETE | `/api/queue/{concertId}` | 로그인 필요 |
 | POST | `/api/seats/{seatId}/hold` | 로그인 + `X-Entry-Token` 헤더(대기열 입장 토큰) |
 | DELETE | `/api/seats/{seatId}/hold` | 로그인 (선점한 본인만) |
-| POST | `/api/reservations` (`{"seatId": 1}`) | 로그인 (선점한 본인만) |
+| POST | `/api/payments` (`{"seatId":1,"amount":150000,"method":"FAKE_APPROVE"}`) | 로그인 + `Idempotency-Key` 헤더 (선점한 본인만) |
+| POST | `/api/payments/{paymentId}/approve` | 로그인 (결제 요청한 본인만) |
+| GET | `/actuator/health`, `/actuator/prometheus` | 불필요 (운영에서는 내부 포트 분리 권장) |
 | POST | `/api/admin/concerts` | ROLE_ADMIN 필요 |
 | POST | `/api/admin/concerts/{concertId}/seats` | ROLE_ADMIN 필요 |
 
@@ -124,8 +131,18 @@ src/main/kotlin/com/ticketrush/
 2. 설정한 전략으로 선점 시도. 같은 좌석 동시 요청 중 1건만 200(만료 시각 반환), 나머지는 409
    - `redis`(기본): `SET seat:hold:{concertId}:{seatId} {userId} NX PX 300000`. 만료는 TTL, 해제는 compare-and-delete Lua
    - `db`: `UPDATE seats SET status='HELD', ... WHERE id=? AND (status='AVAILABLE' OR 만료된 HELD)`, 1행이면 성공
-3. `POST /api/reservations` — 현재 선점자가 본인인지 확인하면서 선점을 30초(`seat-hold.confirm-window`) 이상 남도록 연장하고, 본인이면 한 트랜잭션에서 `SOLD` 조건부 UPDATE + 예약 INSERT(`active_seat_id` 유니크), 커밋 후 선점 해제
+3. 결제로 넘어갑니다(아래 "결제 동작 방식"). 결제 없이 확정하던 `POST /api/reservations`는 4차에서 지웠습니다.
 4. 좌석 조회(`GET /api/concerts/{id}/seats`)는 전략이 판단한 유효 선점을 `HELD`로 보여줍니다
+
+### 결제 동작 방식
+
+1. `POST /api/payments` + `Idempotency-Key` — 선점자 확인(403), `amount`가 좌석 가격과 다르면 400, 예약(PENDING) + 결제(PENDING) 생성.
+   같은 키로 다시 오면 같은 결제를, 내용이 다르면 409를 돌려줍니다.
+2. `POST /api/payments/{id}/approve` — 승인 시작 표시를 조건부 UPDATE로 잡은 요청만 진행(동시 요청은 409 또는 이전 결과). 선점 확인 + 30초 연장 → 금액 재확인 → 가짜 PG 승인(타임아웃 5초)
+   - 승인: 좌석 `SOLD` + 예약 `CONFIRMED`(`active_seat_id` 유니크) + 결제 `SUCCESS`를 한 트랜잭션으로, 커밋 후 선점 해제
+   - 거절·타임아웃·오류: 결제 `FAILED`(사유 코드) + 예약 `CANCELLED` + 선점 해제. 타임아웃·오류면 PG 취소를 먼저 보냅니다
+3. 가짜 PG는 `method`로 결과를 정합니다: `FAKE_APPROVE`(승인), `FAKE_DECLINE`(거절), `FAKE_TIMEOUT`(늦은 응답). 실제 PG는 호출하지 않습니다.
+4. 승인 요청 없이 10분(`payment.request-ttl`)이 지난 결제는 정리 작업이 `EXPIRED`로 실패 처리합니다.
 
 `waiting-api` 원본 설계와 달리, "입장 허용" 상태를 별도의 Set으로 관리하지 않고 **입장 토큰
 자체의 Redis TTL을 허용 상태의 유일한 근거로 사용**합니다. 원본은 허용 여부를 Set 멤버십으로
@@ -178,6 +195,9 @@ docker run --rm --network <네트워크> -v "$PWD:/work" -w /work \
 | :--- | :--- |
 | `QueueServiceTest` (10) | 대기열 등록·입장·이탈 Lua 원자성, 동시 등록/입장, 오픈 시각 확인, 다중 인스턴스 게이트 |
 | `RedisSeatHoldTest` / `DbSeatHoldTest` (8 + 8) | 같은 좌석 동시 1,000건 → 성공 1, 입장 토큰 검증, 만료, 본인 해제, 선점자만 확정, 유니크 안전망, 확정 도중 선점 만료 방지 |
+| `PaymentFlowTest` (12) | 결제 성공 흐름, 금액 검증, 비선점자 403, 멱등성 키(재요청·동시 20건), 동시 승인 10건 → PG 1회, 거절·타임아웃 시 선점 해제·PG 취소, 선점 만료, 정리 작업 |
+| `PaymentBypassTest` (2) | 결제 없이 확정하는 API 없음, `Idempotency-Key` 누락 400 |
+| `ObservabilityTest` (5) | 선점·대기열 지표, health·prometheus 노출, 민감 엔드포인트 차단, JSON 로그 |
 | `SeatDuplicateRegistrationTest` (1) | 같은 좌석 두 번 등록 → 409 |
 | `ConcurrentSignUpTest` (1) | 같은 이메일 동시 가입 20건 → 201 1건, 409 19건 |
 | `TicketRushApplicationTests` (1) | 컨텍스트 로드 |
@@ -186,7 +206,9 @@ docker run --rm --network <네트워크> -v "$PWD:/work" -w /work \
 
 ## 알려진 한계와 다음 계획
 
-- **결제가 없습니다.** `POST /api/reservations`는 결제 성공으로 간주하고 바로 확정합니다. 목업 PG, 결제 실패/타임아웃 보상은 4단계 과제입니다.
+- **결제는 가짜 PG입니다.** 실제 PG 연동, 웹훅, 부분 취소, PG 취소 실패 시 재시도는 없습니다(취소 실패는 경고 로그만). 가짜 PG의 멱등 기록은 메모리에 있습니다.
+- 승인 도중 서버가 죽은 결제는 10분 동안 "처리 중"(409)으로 남았다가 정리 작업이 PG 취소 후 실패 처리합니다.
+- 관측성은 지표·JSON 로그까지입니다. 대시보드·알림 규칙·분산 추적은 없습니다.
 - 예약 조회/취소, SSE 좌석 현황 푸시, 관리자 통계는 아직 없습니다.
 - 선점 수 제한이 없습니다. 한 사용자가 여러 좌석을 동시에 선점할 수 있습니다.
 - Redis 전략에서도 선점 요청마다 좌석→콘서트 확인용 DB 조회가 1번 있습니다. 부하 테스트에서 이 조회가 DB 트랜잭션 대부분을 차지했습니다 ([부하 테스트](./docs/load-test.md)).
@@ -196,4 +218,5 @@ docker run --rm --network <네트워크> -v "$PWD:/work" -w /work \
 - 다중 인스턴스 입장 게이트는 같은 JVM 안의 서비스 두 개로만 검증했습니다. 실제 여러 대 배포에서는 미측정입니다.
 - `DataIntegrityViolationException`을 모두 409로 바꿉니다. 제약별 메시지 분리는 하지 않았습니다.
 - `ddl-auto: update`를 쓰고 있습니다. 이미 중복 좌석이 있는 DB에는 새 유니크 제약이 조용히 추가되지 않습니다. Flyway/Liquibase로 옮길 예정입니다.
+  enum 컬럼의 check 제약도 갱신되지 않아, enum 값을 추가하면 기존 DB에서 저장이 실패합니다([기록](./docs/troubleshooting/payment-status-check-constraint.md)).
 - ADMIN 계정 시딩 수단이 없습니다 (위 API 목록 참고).
