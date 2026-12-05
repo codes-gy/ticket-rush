@@ -1,8 +1,9 @@
 name: CI
 
 on:
+  # 쌓인 PR(base가 improve/* 등 main이 아닌 브랜치)에서도 돌도록 base 브랜치 제한을 두지 않는다.
+  # 이 workflow에는 배포 job이 없다. 배포 job을 추가하면 반드시 push(main) 조건으로만 실행되게 할 것.
   pull_request:
-    branches: [main]
   push:
     branches: [main]
 
