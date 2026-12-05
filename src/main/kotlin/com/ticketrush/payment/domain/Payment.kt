@@ -13,10 +13,24 @@ import jakarta.persistence.Id
 import jakarta.persistence.JoinColumn
 import jakarta.persistence.OneToOne
 import jakarta.persistence.Table
+import jakarta.persistence.UniqueConstraint
 import java.math.BigDecimal
+import java.time.LocalDateTime
 
+/**
+ * 결제 한 건. 상태 전이: PENDING -> SUCCESS | FAILED.
+ * 승인 시작은 상태값이 아니라 [approvalStartedAt]을 조건부 UPDATE(`approval_started_at IS NULL`일 때만)로 채워 표시한다.
+ * 그래서 승인 요청이 동시에 여러 번 와도 PG는 한 번만 호출된다. 상태 enum에 값을 늘리지 않은 이유: Hibernate 6이 만든
+ * `payments_status_check` 제약은 ddl-auto=update로 갱신되지 않아, 기존 DB에서 새 값 저장이 실패한다(4차에서 실제로 겪음).
+ * (user_id, idempotency_key) 유니크로 같은 결제 요청을 재시도해도 결제가 두 개 생기지 않는다. docs/adr/0008 참고.
+ */
 @Entity
-@Table(name = "payments")
+@Table(
+    name = "payments",
+    uniqueConstraints = [
+        UniqueConstraint(name = "uk_payments_user_idempotency", columnNames = ["user_id", "idempotency_key"]),
+    ],
+)
 class Payment(
     @OneToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "reservation_id", nullable = false, unique = true)
@@ -29,14 +43,36 @@ class Payment(
     @Column(nullable = false)
     var status: PaymentStatus = PaymentStatus.PENDING,
 
-    /** 지금은 목업 결제만 지원한다 (PLANNING.md 4.4). 실제 PG 연동 시 이 필드로 구분. */
+    /** 결제 수단. 지금은 가짜 PG가 해석하는 값(FAKE_APPROVE / FAKE_DECLINE / FAKE_TIMEOUT)만 있다. */
     @Column(nullable = false)
-    var method: String = "MOCK",
+    var method: String = "FAKE_APPROVE",
+
+    @Column(name = "user_id", nullable = false)
+    val userId: Long,
+
+    @Column(name = "seat_id", nullable = false)
+    val seatId: Long,
+
+    /** 클라이언트가 보낸 Idempotency-Key 헤더. 같은 사용자 안에서 유일하다. */
+    @Column(name = "idempotency_key", nullable = false, length = 100)
+    val idempotencyKey: String,
 ) : BaseTimeEntity() {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     var id: Long? = null
         protected set
+
+    /** PG가 승인 시 돌려준 거래 번호. */
+    @Column(name = "pg_transaction_id")
+    var pgTransactionId: String? = null
+
+    /** 승인(PG 호출)을 시작한 시각. null이면 아직 승인 전. PENDING인데 값이 있으면 승인 처리 중이다. */
+    @Column(name = "approval_started_at")
+    var approvalStartedAt: LocalDateTime? = null
+
+    /** 실패 사유 코드 (DECLINED:..., PG_TIMEOUT, HOLD_EXPIRED, AMOUNT_MISMATCH, PG_ERROR, ALREADY_SOLD, EXPIRED). */
+    @Column(name = "failure_reason")
+    var failureReason: String? = null
 }
 
 enum class PaymentStatus { PENDING, SUCCESS, FAILED }

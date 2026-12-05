@@ -1,0 +1,25 @@
+package com.ticketrush.payment.application
+
+import org.springframework.boot.context.properties.ConfigurationProperties
+import org.springframework.context.annotation.Configuration
+import java.time.Duration
+
+@Configuration
+@ConfigurationProperties(prefix = "payment")
+class PaymentProperties {
+    /** 결제 승인 어댑터. 지금은 fake만 있다. */
+    var gateway: String = "fake"
+
+    /** PG 승인 응답을 기다리는 최대 시간. seat-hold.confirm-window(선점 연장 시간)보다 충분히 짧아야 한다. */
+    var gatewayTimeout: Duration = Duration.ofSeconds(5)
+
+    /** 승인되지 않은 결제 요청(PENDING)을 실패로 정리하기까지의 시간. */
+    var requestTtl: Duration = Duration.ofMinutes(10)
+
+    val fake = Fake()
+
+    class Fake {
+        /** 가짜 PG가 FAKE_TIMEOUT 결제에 응답하기까지 기다리는 시간. */
+        var timeoutDelay: Duration = Duration.ofSeconds(30)
+    }
+}

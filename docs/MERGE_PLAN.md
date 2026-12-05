@@ -52,3 +52,14 @@
 - Redis는 단일 인스턴스(또는 Sentinel) 전제입니다. Lua 스크립트가 ARGV 접두사로 키를 만들기 때문에 Redis Cluster에서는 동작하지 않습니다.
 - 스키마: `ddl-auto: update`라 새 유니크 제약(`uk_seats_position`, `reservations.active_seat_id`)은 기존 데이터에 중복이 있으면 조용히 추가되지 않습니다. 배포 전에 중복 행이 없는지 확인하고, 제약이 실제로 생겼는지 `\d seats`, `\d reservations`로 확인하세요.
 - 저장소 설정: Dependabot·CodeQL은 phase4 PR에 있습니다. secret scanning 등 GitHub 설정 결과는 phase4 PR 본문을 참고하세요.
+
+### phase4 이후 추가 설정
+
+- `payments` 테이블에 NOT NULL 컬럼(`user_id`, `seat_id`, `idempotency_key`)이 추가됩니다. 지금까지 결제 기능이 없어 테이블이 비어 있어야 정상이고,
+  행이 있으면 `ddl-auto: update`가 컬럼 추가에 실패합니다. 배포 전에 `SELECT count(*) FROM payments`를 확인하세요.
+- `payments_status_check` 제약은 PENDING·SUCCESS·FAILED만 허용합니다. phase4는 enum 값을 늘리지 않아 그대로 동작합니다([기록](./troubleshooting/payment-status-check-constraint.md)).
+- `MANAGEMENT_SERVER_PORT`: actuator를 내부 전용 포트로 분리하세요. 같은 포트면 `/actuator/prometheus`가 인증 없이 외부에 열립니다.
+- Prometheus가 `/actuator/prometheus`를 수집하도록 설정하세요(이 저장소에는 Prometheus 설정이 없습니다).
+- 로그는 기본이 JSON입니다. 로컬에서 사람이 읽으려면 `SPRING_PROFILES_ACTIVE=plainlog`를 쓰세요.
+- `payment.gateway`는 `fake`뿐입니다. 실제 PG 연동 전에는 운영에서 결제가 실제로 일어나지 않습니다.
+
