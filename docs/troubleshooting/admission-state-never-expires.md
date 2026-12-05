@@ -12,7 +12,7 @@
 - 원인: 원본의 허용 판단 기준이 "Set에 들어 있는가"였고, 만료되는 것은 토큰 키뿐이라 두 상태가 어긋났습니다.
   (원본 코드는 이 저장소에 없습니다. 원인 설명은 `src/main/kotlin/com/ticketrush/queue/infrastructure/QueueRedisKeys.kt` 상단 KDoc에 남아 있습니다.)
 - 재현 방법(원본 설계 기준): 사용자를 허용 Set에 넣고 토큰 키에 짧은 TTL을 건 뒤, TTL이 지나 토큰이 사라진 후에도 `SISMEMBER`가 참인지 확인.
-- 대안 비교: 허용 Set 유지 + 정리 스케줄러 / 만료 시각을 score로 둔 ZSET / 토큰 키 TTL 하나로 판단. 자세한 비교는 [ADR 0001](../adr/0001-entry-token-ttl-as-admission-state.md).
+- 대안 비교: 허용 Set 유지 + 정리 스케줄러 / 만료 시각을 score로 둔 ZSET / 토큰 키 TTL 하나로 판단. 자세한 비교는 [ADR 0004](../adr/0004-entry-token-ttl-as-admission-state.md).
 - 선택: 토큰 키 TTL 하나로 판단 (Redis가 만료를 처리하고 정리 작업이 필요 없음).
 
 ## 조치

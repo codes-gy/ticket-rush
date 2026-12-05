@@ -19,8 +19,8 @@
 
 | 문제 | 해결 (ADR) | 결과 (문제 해결 기록) |
 | :--- | :--- | :--- |
-| 원본 `waiting-api`는 입장 허용 여부를 Redis Set 멤버십으로 판단해, 토큰이 만료돼도 영원히 "허용됨"으로 남음 | 허용 Set을 없애고 사용자별 입장 토큰 키의 TTL을 허용 상태의 유일한 근거로 사용 ([ADR 0001](./docs/adr/0001-entry-token-ttl-as-admission-state.md)) | [만료되지 않는 입장 허용 상태](./docs/troubleshooting/admission-state-never-expires.md) — 자동 테스트·수치 측정은 아직 없음 |
-| 대기열을 콘서트별로 나누면서 스케줄러가 어떤 콘서트를 처리할지 알아야 함 | 콘서트별 ZSET + 대기열이 생긴 콘서트 ID만 모으는 Set + 고정 주기 스케줄러 ([ADR 0002](./docs/adr/0002-per-concert-zset-queue-with-fixed-rate-scheduler.md)) | 처리량·지연 미측정 |
+| 원본 `waiting-api`는 입장 허용 여부를 Redis Set 멤버십으로 판단해, 토큰이 만료돼도 영원히 "허용됨"으로 남음 | 허용 Set을 없애고 사용자별 입장 토큰 키의 TTL을 허용 상태의 유일한 근거로 사용 ([ADR 0004](./docs/adr/0004-entry-token-ttl-as-admission-state.md)) | [만료되지 않는 입장 허용 상태](./docs/troubleshooting/admission-state-never-expires.md) — 자동 테스트·수치 측정은 아직 없음 |
+| 대기열을 콘서트별로 나누면서 스케줄러가 어떤 콘서트를 처리할지 알아야 함 | 콘서트별 ZSET + 대기열이 생긴 콘서트 ID만 모으는 Set + 고정 주기 스케줄러 ([ADR 0005](./docs/adr/0005-per-concert-zset-queue-with-fixed-rate-scheduler.md)) | 처리량·지연 미측정 |
 
 > 이 저장소의 핵심 과제인 **좌석 중복 판매 방지(좌석 선점)** 는 아직 구현하지 않았습니다. 아래 "알려진 한계"를 참고해주세요.
 
@@ -108,7 +108,7 @@ src/main/kotlin/com/ticketrush/
 `waiting-api` 원본 설계와 달리, "입장 허용" 상태를 별도의 Set으로 관리하지 않고 **입장 토큰
 자체의 Redis TTL을 허용 상태의 유일한 근거로 사용**합니다. 원본은 허용 여부를 Set 멤버십으로
 판단했는데, Set 멤버는 개별 TTL을 가질 수 없어서 토큰이 만료된 뒤에도 영원히 "허용됨" 상태로
-남는 문제가 있었습니다. 자세한 내용은 [ADR 0001](./docs/adr/0001-entry-token-ttl-as-admission-state.md)을 참고해주세요.
+남는 문제가 있었습니다. 자세한 내용은 [ADR 0004](./docs/adr/0004-entry-token-ttl-as-admission-state.md)을 참고해주세요.
 
 ---
 
