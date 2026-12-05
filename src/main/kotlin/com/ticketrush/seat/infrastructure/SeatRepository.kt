@@ -40,6 +40,10 @@ interface SeatRepository : JpaRepository<Seat, Long> {
         @Param("held") held: SeatStatus = SeatStatus.HELD,
     ): Int
 
+    /** 결제 금액 검증용 좌석 가격. */
+    @Query("select s.price from Seat s where s.id = :seatId")
+    fun findPrice(@Param("seatId") seatId: Long): java.math.BigDecimal?
+
     /** 확정 전 선점 연장. 본인의 유효한 선점이고 남은 시간이 [until]보다 짧을 때만 [until]로 늘린다. */
     @Modifying(clearAutomatically = true)
     @Query(
