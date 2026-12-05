@@ -19,11 +19,11 @@
 
 | 문제 | 해결 (ADR) | 결과 (문제 해결 기록) |
 | :--- | :--- | :--- |
-| 원본 `waiting-api`는 입장 허용 여부를 Redis Set 멤버십으로 판단해, 토큰이 만료돼도 영원히 "허용됨"으로 남음 | 허용 Set을 없애고 사용자별 입장 토큰 키의 TTL을 허용 상태의 유일한 근거로 사용 ([ADR 0001](./docs/adr/0001-entry-token-ttl-as-admission-state.md)) | [만료되지 않는 입장 허용 상태](./docs/troubleshooting/admission-state-never-expires.md) — 자동 테스트·수치 측정은 아직 없음 |
-| 대기열을 콘서트별로 나누면서 스케줄러가 어떤 콘서트를 처리할지 알아야 함 | 콘서트별 ZSET + 대기열이 생긴 콘서트 ID만 모으는 Set + 고정 주기 스케줄러 ([ADR 0002](./docs/adr/0002-per-concert-zset-queue-with-fixed-rate-scheduler.md)) | 처리량·지연 미측정 |
-| **같은 좌석 동시 선점 시 중복 판매** | 좌석 키 하나를 Redis `SET NX PX`로 선점(기본), DB 조건부 UPDATE를 비교 기준으로 함께 구현, 예약 확정 시 `active_seat_id` 유니크가 최종 안전망 ([ADR 0004](./docs/adr/0004-seat-hold-redis-set-nx.md)) | [동시 1,000건 → 두 방식 모두 성공 1·충돌 999·오류 0](./docs/troubleshooting/seat-double-hold-under-concurrency.md), [k6 비교](./docs/load-test.md) |
+| 원본 `waiting-api`는 입장 허용 여부를 Redis Set 멤버십으로 판단해, 토큰이 만료돼도 영원히 "허용됨"으로 남음 | 허용 Set을 없애고 사용자별 입장 토큰 키의 TTL을 허용 상태의 유일한 근거로 사용 ([ADR 0004](./docs/adr/0004-entry-token-ttl-as-admission-state.md)) | [만료되지 않는 입장 허용 상태](./docs/troubleshooting/admission-state-never-expires.md) — 자동 테스트·수치 측정은 아직 없음 |
+| 대기열을 콘서트별로 나누면서 스케줄러가 어떤 콘서트를 처리할지 알아야 함 | 콘서트별 ZSET + 대기열이 생긴 콘서트 ID만 모으는 Set + 고정 주기 스케줄러 ([ADR 0005](./docs/adr/0005-per-concert-zset-queue-with-fixed-rate-scheduler.md)) | 처리량·지연 미측정 |
+| **같은 좌석 동시 선점 시 중복 판매** | 좌석 키 하나를 Redis `SET NX PX`로 선점(기본), DB 조건부 UPDATE를 비교 기준으로 함께 구현, 예약 확정 시 `active_seat_id` 유니크가 최종 안전망 ([ADR 0007](./docs/adr/0007-seat-hold-redis-set-nx.md)) | [동시 1,000건 → 두 방식 모두 성공 1·충돌 999·오류 0](./docs/troubleshooting/seat-double-hold-under-concurrency.md), [k6 비교](./docs/load-test.md) |
 | 대기열 상태 전이(등록·입장·이탈)가 여러 Redis 명령으로 나뉘어 중간 상태가 새어 나감 | PR #2의 Lua 스크립트 병합 | [60명 동시 등록·배치 40회 동시 실행에도 토큰 1인 1개](./docs/troubleshooting/queue-state-transitions-not-atomic.md) |
-| 서버를 N대 띄우면 입장 스케줄러도 N번 돌아 입장 속도가 N배 | 주기마다 Redis 게이트 키 `SET NX PX` ([ADR 0003](./docs/adr/0003-queue-scheduler-gate-key.md)) | [인스턴스 2개 동시 실행 시 4명 → 2명](./docs/troubleshooting/queue-scheduler-runs-on-every-instance.md) |
+| 서버를 N대 띄우면 입장 스케줄러도 N번 돌아 입장 속도가 N배 | 주기마다 Redis 게이트 키 `SET NX PX` ([ADR 0006](./docs/adr/0006-queue-scheduler-gate-key.md)) | [인스턴스 2개 동시 실행 시 4명 → 2명](./docs/troubleshooting/queue-scheduler-runs-on-every-instance.md) |
 | 티켓 오픈 전에도 줄을 서고 입장 토큰을 받음 | `Concert.isQueueOpen`으로 오픈 시각·매진/종료 확인, 403 | [기록](./docs/troubleshooting/queue-open-before-ticket-open.md) |
 | 같은 좌석을 두 번 등록하면 두 행이 생김 | `(concert_id, section, seat_row, number)` 유니크 제약 + 409 | [기록](./docs/troubleshooting/seat-duplicate-registration.md) |
 | 같은 이메일 동시 가입 시 500 | DB 유니크 위반을 전역 핸들러에서 409로 | [20건 동시 → 201 1건, 409 19건](./docs/troubleshooting/signup-race-returns-500.md) |
@@ -42,7 +42,7 @@
 | Load test | Grafana k6 (Docker `grafana/k6:1.0.0`) | 로컬 설치 없이 같은 Docker 네트워크에서 실행 |
 
 > `PLANNING.md`는 좌석 선점에 Redisson 분산 락을 제안했지만, 검토 후 쓰지 않았습니다. 좌석 하나를 잡는 일은 Redis 명령 하나(`SET NX PX`)로
-> 끝나고, 락 + DB 두 단계로 나누면 "락 해제 후 커밋" 같은 함정이 생기기 때문입니다. 비교는 [ADR 0004](./docs/adr/0004-seat-hold-redis-set-nx.md)를 참고해주세요.
+> 끝나고, 락 + DB 두 단계로 나누면 "락 해제 후 커밋" 같은 함정이 생기기 때문입니다. 비교는 [ADR 0007](./docs/adr/0007-seat-hold-redis-set-nx.md)를 참고해주세요.
 
 ---
 
@@ -116,7 +116,7 @@ src/main/kotlin/com/ticketrush/
 3. `GET /api/queue/{concertId}/rank` — 대기 중이면 순번을, 허용됐으면 입장 토큰을 반환
 4. 좌석 선점 API는 `X-Entry-Token` 헤더의 토큰이 그 콘서트·그 사용자에게 발급된 유효한 토큰인지 확인합니다
    (`queue:entry-token:{token}` = `"{concertId}:{userId}"`). 티켓 오픈 시각 전이거나 매진/종료된 콘서트는 1번에서 403입니다.
-5. 서버를 여러 대 띄워도 2번은 주기마다 Redis 게이트 키를 잡은 한 대만 실행합니다 ([ADR 0003](./docs/adr/0003-queue-scheduler-gate-key.md)).
+5. 서버를 여러 대 띄워도 2번은 주기마다 Redis 게이트 키를 잡은 한 대만 실행합니다 ([ADR 0006](./docs/adr/0006-queue-scheduler-gate-key.md)).
 
 ### 좌석 선점 동작 방식
 
@@ -130,7 +130,7 @@ src/main/kotlin/com/ticketrush/
 `waiting-api` 원본 설계와 달리, "입장 허용" 상태를 별도의 Set으로 관리하지 않고 **입장 토큰
 자체의 Redis TTL을 허용 상태의 유일한 근거로 사용**합니다. 원본은 허용 여부를 Set 멤버십으로
 판단했는데, Set 멤버는 개별 TTL을 가질 수 없어서 토큰이 만료된 뒤에도 영원히 "허용됨" 상태로
-남는 문제가 있었습니다. 자세한 내용은 [ADR 0001](./docs/adr/0001-entry-token-ttl-as-admission-state.md)을 참고해주세요.
+남는 문제가 있었습니다. 자세한 내용은 [ADR 0004](./docs/adr/0004-entry-token-ttl-as-admission-state.md)을 참고해주세요.
 
 ---
 

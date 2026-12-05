@@ -1,7 +1,8 @@
-# 0002. 대기열은 콘서트별 ZSET으로 나누고, 고정 주기 스케줄러가 대기열이 있는 콘서트만 돌며 입장시킨다
+# 0005. 대기열은 콘서트별 ZSET으로 나누고, 고정 주기 스케줄러가 대기열이 있는 콘서트만 돌며 입장시킨다
 
 - 상태: 채택됨
 - 날짜: 2026-09-25 (2단계 대기열 모듈 커밋 `58005eb`)
+- 번호 메모: 처음에는 0002였지만, 열린 PR #4가 0001~0003을 먼저 쓰고 있어 0005로 옮겼습니다 ([merge 계획](../MERGE_PLAN.md)).
 
 ## 맥락
 
@@ -37,5 +38,5 @@
 ### 이후 변경 (2026-12-05, 2차 고도화)
 
 - 위 세 가지 한계 중 "active-concerts가 정리되지 않음"과 "ZPOPMIN과 토큰 저장이 별도 명령"은 PR #2의 Lua 스크립트(`QueueRedisScripts`)로 해결됐습니다 ([기록](../troubleshooting/queue-state-transitions-not-atomic.md)).
-- "인스턴스마다 스케줄러가 돎"은 [ADR 0003](./0003-queue-scheduler-gate-key.md)의 게이트 키로 해결했습니다.
+- "인스턴스마다 스케줄러가 돎"은 [ADR 0006](./0006-queue-scheduler-gate-key.md)의 게이트 키로 해결했습니다.
 - `register`는 이제 티켓 오픈 시각 전이거나 매진/종료된 콘서트면 403으로 막습니다 ([기록](../troubleshooting/queue-open-before-ticket-open.md)).

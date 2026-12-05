@@ -53,7 +53,7 @@ class Seat(
 
     /**
      * JPA 더티 체킹으로 좌석을 수정할 때의 동시 수정 감지용. 좌석 선점 자체는 이 컬럼이 아니라
-     * SeatHoldStrategy(Redis SET NX 또는 DB 조건부 UPDATE)로 제어한다 (docs/adr/0004 참고).
+     * SeatHoldStrategy(Redis SET NX 또는 DB 조건부 UPDATE)로 제어한다 (docs/adr/0007 참고).
      */
     @Version
     var version: Long = 0,

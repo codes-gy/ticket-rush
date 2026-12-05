@@ -9,7 +9,7 @@
 
 - 위험: "좌석 조회 → AVAILABLE이면 HELD로 저장" 같은 확인 후 쓰기(check-then-act)는 두 요청이 같은 AVAILABLE을 읽고 둘 다 쓰는
   경쟁 조건을 만듭니다.
-- 비교한 방식 (자세한 비교와 수치는 [ADR 0004](../adr/0004-seat-hold-redis-set-nx.md)):
+- 비교한 방식 (자세한 비교와 수치는 [ADR 0007](../adr/0007-seat-hold-redis-set-nx.md)):
   - Redis `SET NX PX` — 원자적 명령 하나로 선점, TTL이 곧 만료 (선택, 기본값)
   - DB 조건부 `UPDATE ... WHERE status='AVAILABLE' OR 만료` — 바뀐 행 수로 판정 (비교 기준으로 함께 구현)
   - Redisson 분산 락, 비관적 락(`SELECT FOR UPDATE`), 낙관적 락(`@Version`) — 검토 후 구현하지 않음

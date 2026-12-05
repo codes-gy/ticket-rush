@@ -15,7 +15,7 @@
   (꺼내기와 토큰 저장을 Lua 하나로 묶음)를 이 브랜치에 병합해 해결됐습니다 ([대기열 상태 전이 비원자성](./queue-state-transitions-not-atomic.md)).
 - 재현 방법: 같은 Redis에 붙은 `QueueService` 두 개를 만들고 6명을 등록한 뒤 두 인스턴스에서 `allowNextBatch()`를 한 번씩
   호출 → 배치 크기 2인데 4명이 입장 (`QueueServiceTest`의 `서버가 여러 대여도 한 주기에는 한 대만 입장 처리를 한다`).
-- 대안 비교와 선택: [ADR 0003](../adr/0003-queue-scheduler-gate-key.md). 주기마다 Redis 게이트 키를 `SET NX PX`로
+- 대안 비교와 선택: [ADR 0006](../adr/0006-queue-scheduler-gate-key.md). 주기마다 Redis 게이트 키를 `SET NX PX`로
   잡은 인스턴스만 처리합니다.
 
 ## 조치

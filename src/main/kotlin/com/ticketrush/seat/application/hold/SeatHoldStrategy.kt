@@ -8,7 +8,7 @@ import java.time.LocalDateTime
  * 좌석 선점의 동시성 제어를 담당하는 확장 지점. 같은 좌석에 동시에 들어온 선점 요청 중 단 하나만 성공시키는 것이
  * 이 인터페이스 구현체의 유일한 책임이다. 입장 토큰 검증·SOLD 확인·응답 변환은 SeatHoldService가 한다.
  *
- * 구현체는 `seat-hold.strategy` 설정값([name])으로 고른다. 기본값은 redis (docs/adr/0004 참고).
+ * 구현체는 `seat-hold.strategy` 설정값([name])으로 고른다. 기본값은 redis (docs/adr/0007 참고).
  */
 interface SeatHoldStrategy {
     /** 설정값(`seat-hold.strategy`)과 같은 이름. */
