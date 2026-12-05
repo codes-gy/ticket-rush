@@ -23,6 +23,14 @@ interface SeatHoldStrategy {
     /** 선점한 본인일 때만 해제한다. 해제했으면 true. */
     fun release(concertId: Long, seatId: Long, userId: Long): Boolean
 
+    /**
+     * 예약 확정(결제) 직전에 호출한다. [userId]가 지금 유효한 선점자인지 확인하고, 그렇다면 선점이 최소 [window] 동안은
+     * 만료되지 않도록 늘린다. 확인과 연장은 한 번에(원자적으로) 일어나야 한다. 그래야 "선점자 확인은 통과했는데 DB 확정 전에
+     * 선점이 만료돼 다른 사용자가 선점에 성공하는" 틈이 생기지 않는다. 선점자가 아니거나 이미 만료됐으면 false.
+     * 남은 시간이 [window]보다 길면 줄이지 않는다.
+     */
+    fun claimForConfirm(concertId: Long, seatId: Long, userId: Long, window: Duration): Boolean
+
     /** 현재 유효한 선점자. 선점이 없거나 만료됐으면 null. */
     fun holderOf(concertId: Long, seatId: Long): Long?
 

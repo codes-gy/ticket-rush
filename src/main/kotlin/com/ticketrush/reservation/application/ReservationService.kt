@@ -16,13 +16,14 @@ import org.springframework.transaction.support.TransactionTemplate
 /**
  * 선점 -> 예약 확정. 선점 상태(Redis 키 또는 DB 컬럼)와 DB 판매 상태를 아래 순서로 맞춘다.
  *
- * 1. 선점 전략에 현재 선점자를 물어, 요청한 사용자가 아니면 403 (선점한 사용자만 결제 단계로 진행)
+ * 1. 선점 전략에 "요청자가 현재 선점자인지 확인 + 선점을 confirm-window(기본 30초) 이상 남도록 연장"을 한 번에 요청한다.
+ *    선점자가 아니면 403. 연장하기 때문에 확인과 2 사이에 선점이 만료돼 다른 사용자가 선점하는 일이 없다.
  * 2. 한 트랜잭션에서
  *    - `UPDATE seats SET status='SOLD' WHERE id=? AND status<>'SOLD'` — 0행이면 이미 판매된 좌석이라 409
  *    - 예약 INSERT (active_seat_id 유니크) — 어떤 이유로든 같은 좌석의 유효 예약이 이미 있으면 여기서 막혀 409
  * 3. 커밋 후 선점을 해제한다 (Redis 키 삭제). 해제가 실패해도 좌석은 이미 SOLD라 다른 사용자가 선점할 수 없다.
  *
- * 1과 2 사이에 선점이 만료되어 다른 사용자가 선점하더라도, 2의 SOLD 조건부 UPDATE와 유니크 제약 때문에
+ * 확정이 confirm-window보다 오래 걸리거나 Redis 키가 유실되는 경우에도, 2의 SOLD 조건부 UPDATE와 유니크 제약 때문에
  * 같은 좌석이 두 번 팔리지는 않는다 (먼저 확정한 쪽만 성공).
  */
 @Service
@@ -36,7 +37,7 @@ class ReservationService(
 ) {
     fun confirm(userId: Long, seatId: Long): ReservationResponse {
         val target = seatHoldService.findTarget(seatId)
-        if (seatHoldService.holderOf(target) != userId) {
+        if (!seatHoldService.claimForConfirm(target, userId)) {
             throw ForbiddenException("좌석을 선점한 사용자만 결제 단계로 진행할 수 있습니다. (seatId=$seatId)")
         }
 

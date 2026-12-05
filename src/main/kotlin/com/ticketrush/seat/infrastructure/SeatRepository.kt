@@ -40,6 +40,21 @@ interface SeatRepository : JpaRepository<Seat, Long> {
         @Param("held") held: SeatStatus = SeatStatus.HELD,
     ): Int
 
+    /** 확정 전 선점 연장. 본인의 유효한 선점이고 남은 시간이 [until]보다 짧을 때만 [until]로 늘린다. */
+    @Modifying(clearAutomatically = true)
+    @Query(
+        "update Seat s set s.holdExpiresAt = :until, s.version = s.version + 1 " +
+            "where s.id = :seatId and s.status = :held and s.heldByUserId = :userId " +
+            "and s.holdExpiresAt > :now and s.holdExpiresAt < :until",
+    )
+    fun extendHold(
+        @Param("seatId") seatId: Long,
+        @Param("userId") userId: Long,
+        @Param("now") now: LocalDateTime,
+        @Param("until") until: LocalDateTime,
+        @Param("held") held: SeatStatus = SeatStatus.HELD,
+    ): Int
+
     /** 선점한 본인만 해제할 수 있다 (held_by_user_id 조건). */
     @Modifying(clearAutomatically = true)
     @Query(

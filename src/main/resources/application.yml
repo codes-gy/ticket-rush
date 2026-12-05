@@ -36,4 +36,5 @@ queue:
 seat-hold:
   strategy: ${SEAT_HOLD_STRATEGY:redis} # 좌석 선점 동시성 제어: redis(기본, SET NX PX) | db(조건부 UPDATE). docs/adr/0004 참고
   ttl: 5m # 선점 유지 시간. 이 안에 예약을 확정하지 않으면 선점이 풀린다
+  confirm-window: 30s # 예약 확정을 시작하면 선점이 최소 이만큼 남도록 연장한다(확인~확정 사이 만료 방지)
   expiry-sweep-interval-ms: 10000 # db 전략에서 만료된 선점을 AVAILABLE로 되돌리는 주기

@@ -29,6 +29,9 @@ class RedisSeatHoldStrategy(
     override fun release(concertId: Long, seatId: Long, userId: Long): Boolean =
         redisTemplate.execute(RELEASE, listOf(key(concertId, seatId)), userId.toString()) == 1L
 
+    override fun claimForConfirm(concertId: Long, seatId: Long, userId: Long, window: Duration): Boolean =
+        redisTemplate.execute(CLAIM, listOf(key(concertId, seatId)), userId.toString(), window.toMillis().toString()) == 1L
+
     override fun holderOf(concertId: Long, seatId: Long): Long? =
         redisTemplate.opsForValue().get(key(concertId, seatId))?.toLongOrNull()
 
@@ -57,6 +60,23 @@ class RedisSeatHoldStrategy(
               return redis.call('PTTL', KEYS[1])
             end
             return -1
+            """.trimIndent(),
+            Long::class.java,
+        )
+
+        /**
+         * 확정 전 선점 확인 + 연장. KEYS[1]=선점 키, ARGV[1]=userId, ARGV[2]=최소 유지 시간(ms).
+         * 본인 선점이면 남은 TTL이 ARGV[2]보다 짧을 때만 늘리고 1, 아니면 0.
+         */
+        private val CLAIM = DefaultRedisScript(
+            """
+            if redis.call('GET', KEYS[1]) == ARGV[1] then
+              if redis.call('PTTL', KEYS[1]) < tonumber(ARGV[2]) then
+                redis.call('PEXPIRE', KEYS[1], ARGV[2])
+              end
+              return 1
+            end
+            return 0
             """.trimIndent(),
             Long::class.java,
         )

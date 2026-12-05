@@ -24,11 +24,12 @@
 - 두 방식은 `SeatHoldStrategy` 인터페이스 뒤에 있고 `seat-hold.strategy`(기본 `redis`)로 바꿉니다. 입장 토큰 검증, SOLD 확인, 응답 변환은
   전략 밖(`SeatHoldService`)에서 공통으로 합니다.
 - **결제 확정 시 정합성 (두 전략 공통, `ReservationService.confirm`)**
-  1. 전략에 현재 선점자를 물어 요청자가 아니면 403
+  1. 전략에 "요청자가 현재 선점자인지 확인 + 선점이 `seat-hold.confirm-window`(기본 30초) 이상 남도록 연장"을 한 번에 요청하고, 선점자가 아니면 403
+     (Redis: GET 비교 후 PEXPIRE Lua, DB: `held_by_user_id`·만료 조건을 건 UPDATE). 4차 리뷰에서 추가했습니다 — 아래 메모 참고
   2. 한 트랜잭션에서 `UPDATE seats SET status='SOLD' WHERE id=? AND status<>'SOLD'`(0행이면 409) + 예약 INSERT
      (`reservations.active_seat_id` 유니크 — 유효 예약이면 seat_id, 취소되면 NULL)
   3. 커밋 후 선점 해제(Redis 키 삭제)
-  - Redis 선점이 1과 2 사이에 만료돼 다른 사용자가 다시 선점하거나, Redis 장애로 키가 사라지거나, 누군가 DB를 직접 고쳐 상태가 어긋나도,
+  - 확정이 confirm-window보다 오래 걸리거나, Redis 장애로 키가 사라지거나, 누군가 DB를 직접 고쳐 상태가 어긋나도,
     DB의 SOLD 조건부 UPDATE와 유니크 제약이 "한 좌석에 유효 예약 하나"를 보장합니다. Redis는 "누가 결제할 자격이 있나"를, DB는
     "누구에게 팔렸나"를 책임지고, 판매의 최종 판정은 항상 DB가 합니다.
 
@@ -68,3 +69,9 @@ DB 방식은 선점 요청 1건에 DB 트랜잭션이 약 2개, Redis 방식은 
 - Redis 전략에서 Redis 키가 유실되면 선점자는 좌석을 잃을 수 있지만, 이중 판매는 DB 안전망이 막습니다.
 - 선점 요청마다 좌석→콘서트 확인용 DB 조회가 1번 남아 있습니다 (Redis 전략에서도 DB 트랜잭션 대부분이 이 조회). 좌석 메타데이터 캐시가 다음 개선 후보입니다.
 - 선점 수 제한(1인당 N석)은 아직 없습니다.
+
+## 이후 변경 (4차 리뷰)
+
+- 처음 구현은 1에서 `holderOf`로 선점자만 확인했습니다. 확인 직후 원래 TTL이 지나면 다른 사용자가 선점에 성공(200)하고, 이어서
+  원래 선점자의 확정도 성공해 새 선점자는 "선점했는데 팔린" 상태가 됐습니다(이중 판매는 아님). `claimForConfirm`(확인 + 연장)으로 바꿨습니다.
+  기록: [확정 도중 선점 만료](../troubleshooting/hold-expires-during-confirm.md).

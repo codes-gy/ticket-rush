@@ -36,6 +36,19 @@ class DbSeatHoldStrategy(
     override fun release(concertId: Long, seatId: Long, userId: Long): Boolean =
         seatRepository.releaseHold(seatId, userId) == 1
 
+    /**
+     * `UPDATE ... SET hold_expires_at = :until WHERE id=? AND status='HELD' AND held_by_user_id=? AND hold_expires_at > now
+     * AND hold_expires_at < :until` 한 문장으로 확인과 연장을 같이 한다. 0행이면 선점자가 아니거나 이미 [window]보다 오래 남은 경우라,
+     * 같은 트랜잭션에서 다시 읽어 구분한다 (남은 시간이 window 이상이면 그 사이 만료될 수 없다).
+     */
+    @Transactional
+    override fun claimForConfirm(concertId: Long, seatId: Long, userId: Long, window: Duration): Boolean {
+        val now = LocalDateTime.now()
+        if (seatRepository.extendHold(seatId, userId, now, now.plus(window)) == 1) return true
+        val seat = seatRepository.findById(seatId).orElse(null) ?: return false
+        return seat.isActivelyHeldBy(userId, now)
+    }
+
     @Transactional(readOnly = true)
     override fun holderOf(concertId: Long, seatId: Long): Long? {
         val seat = seatRepository.findById(seatId).orElse(null) ?: return null

@@ -124,7 +124,7 @@ src/main/kotlin/com/ticketrush/
 2. 설정한 전략으로 선점 시도. 같은 좌석 동시 요청 중 1건만 200(만료 시각 반환), 나머지는 409
    - `redis`(기본): `SET seat:hold:{concertId}:{seatId} {userId} NX PX 300000`. 만료는 TTL, 해제는 compare-and-delete Lua
    - `db`: `UPDATE seats SET status='HELD', ... WHERE id=? AND (status='AVAILABLE' OR 만료된 HELD)`, 1행이면 성공
-3. `POST /api/reservations` — 현재 선점자가 본인이면 한 트랜잭션에서 `SOLD` 조건부 UPDATE + 예약 INSERT(`active_seat_id` 유니크), 커밋 후 선점 해제
+3. `POST /api/reservations` — 현재 선점자가 본인인지 확인하면서 선점을 30초(`seat-hold.confirm-window`) 이상 남도록 연장하고, 본인이면 한 트랜잭션에서 `SOLD` 조건부 UPDATE + 예약 INSERT(`active_seat_id` 유니크), 커밋 후 선점 해제
 4. 좌석 조회(`GET /api/concerts/{id}/seats`)는 전략이 판단한 유효 선점을 `HELD`로 보여줍니다
 
 `waiting-api` 원본 설계와 달리, "입장 허용" 상태를 별도의 Set으로 관리하지 않고 **입장 토큰
@@ -177,7 +177,7 @@ docker run --rm --network <네트워크> -v "$PWD:/work" -w /work \
 | 테스트 | 내용 |
 | :--- | :--- |
 | `QueueServiceTest` (10) | 대기열 등록·입장·이탈 Lua 원자성, 동시 등록/입장, 오픈 시각 확인, 다중 인스턴스 게이트 |
-| `RedisSeatHoldTest` / `DbSeatHoldTest` (7 + 7) | 같은 좌석 동시 1,000건 → 성공 1, 입장 토큰 검증, 만료, 본인 해제, 선점자만 확정, 유니크 안전망 |
+| `RedisSeatHoldTest` / `DbSeatHoldTest` (8 + 8) | 같은 좌석 동시 1,000건 → 성공 1, 입장 토큰 검증, 만료, 본인 해제, 선점자만 확정, 유니크 안전망, 확정 도중 선점 만료 방지 |
 | `SeatDuplicateRegistrationTest` (1) | 같은 좌석 두 번 등록 → 409 |
 | `ConcurrentSignUpTest` (1) | 같은 이메일 동시 가입 20건 → 201 1건, 409 19건 |
 | `TicketRushApplicationTests` (1) | 컨텍스트 로드 |

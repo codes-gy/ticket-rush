@@ -50,6 +50,10 @@ class SeatHoldService(
         }
     }
 
+    /** 확정 직전 선점 확인 + 연장 ([SeatHoldStrategy.claimForConfirm]). 선점자가 아니면 false. */
+    fun claimForConfirm(target: SeatHoldTarget, userId: Long): Boolean =
+        strategy.claimForConfirm(target.concertId, target.seatId, userId, properties.confirmWindow)
+
     fun holderOf(target: SeatHoldTarget): Long? = strategy.holderOf(target.concertId, target.seatId)
 
     fun heldSeatIds(concertId: Long, seats: List<Seat>): Set<Long> = strategy.heldSeatIds(concertId, seats)

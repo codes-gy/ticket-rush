@@ -23,6 +23,9 @@ import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.data.redis.core.RedisTemplate
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionCallback
+import org.springframework.transaction.support.TransactionTemplate
 import java.math.BigDecimal
 import java.time.Duration
 import java.time.LocalDateTime
@@ -44,6 +47,7 @@ abstract class SeatHoldScenarioTest {
     @Autowired lateinit var userRepository: UserRepository
     @Autowired lateinit var reservationRepository: ReservationRepository
     @Autowired lateinit var redisTemplate: RedisTemplate<String, String>
+    @Autowired lateinit var transactionManager: PlatformTransactionManager
 
     abstract val expectedStrategy: String
 
@@ -207,5 +211,36 @@ abstract class SeatHoldScenarioTest {
 
         assertThat(reservationRepository.countBySeatId(seatId)).isEqualTo(1)
         assertThat(seatRepository.findById(seatId).get().status).isNotEqualTo(SeatStatus.SOLD) // 트랜잭션 롤백
+    }
+
+    @Test
+    fun `확정 도중에 선점이 만료되어 다른 사용자가 선점하는 일은 없다`() {
+        val holder = newUser()
+        val other = newUser()
+        val strategy = seatHoldService.strategy
+        // 만료 직전에 확정을 시작한 상황: 선점자 확인은 통과했지만 DB 트랜잭션 전에 원래 TTL이 지난다.
+        assertThat(strategy.hold(concertId, seatId, holder, Duration.ofMillis(500))).isNotNull()
+
+        var otherHold: LocalDateTime? = null
+        val racingTx = object : TransactionTemplate(transactionManager) {
+            override fun <T : Any?> execute(action: TransactionCallback<T>): T? {
+                Thread.sleep(800) // 원래 선점 TTL(500ms)이 지난다
+                otherHold = strategy.hold(concertId, seatId, other, Duration.ofMinutes(5))
+                return super.execute(action)
+            }
+        }
+        val racingService = ReservationService(
+            reservationRepository, seatRepository, concertRepository, userRepository, seatHoldService, racingTx,
+        )
+
+        val confirmed = runCatching { racingService.confirm(holder, seatId) }
+
+        // 확정이 성공했다면 그 사이 다른 사용자는 선점에 성공하지 못했어야 한다 (선점 보장이 확정 끝까지 유지).
+        if (confirmed.isSuccess) {
+            assertThat(otherHold).describedAs("확정 중 다른 사용자의 선점 성공").isNull()
+        } else {
+            assertThat(strategy.holderOf(concertId, seatId)).isEqualTo(other)
+            assertThat(seatRepository.findById(seatId).get().status).isNotEqualTo(SeatStatus.SOLD)
+        }
     }
 }
