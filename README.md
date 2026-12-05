@@ -157,7 +157,7 @@ docker compose up -d   # 테스트도 PostgreSQL/Redis가 떠 있어야 합니�
 - 대기열은 Redis 명령을 여러 번 나눠 호출합니다(예: `ZPOPMIN` 후 토큰 `SET`). 이 사이에 장애가 나면
   꺼낸 사용자가 대기열과 허용 상태 양쪽에서 빠질 수 있습니다.
 - 현재 `main`의 일부 컨트롤러 KDoc에 `/api/concerts/**` 같은 표기가 있어 Kotlin이 중첩 주석으로
-  해석해 `compileKotlin`이 "Unclosed comment"로 실패합니다. 이 수정과 대기열 원자성 보강은
-  별도 PR(#2)에서 진행 중입니다.
+  해석해 `compileKotlin`이 "Unclosed comment"로 실패합니다. 이 브랜치에는 PR #2의 같은 수정 커밋을
+  그대로 cherry-pick해 두었습니다(내용이 같아 merge 충돌 없음). 대기열 원자성 보강은 PR #2에 있습니다.
 - `ddl-auto: update`를 쓰고 있습니다. 스키마가 안정되면 Flyway/Liquibase로 옮길 예정입니다.
 - ADMIN 계정 시딩 수단이 없습니다 (위 API 목록 참고).
