@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  콘솔 로그 형식.
+  - 기본: JSON 한 줄(logstash-logback-encoder). 로그 수집기가 필드(level, logger, message, kv 인자)를 바로 읽을 수 있다.
+  - 사람이 읽는 형식이 필요하면 plainlog 프로필을 켠다: SPRING_PROFILES_ACTIVE=plainlog (docker와 함께면 docker,plainlog)
+  docs/adr/0009 참고.
+-->
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+
+    <springProfile name="plainlog">
+        <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+        </root>
+    </springProfile>
+
+    <springProfile name="!plainlog">
+        <springProperty scope="context" name="APP_NAME" source="spring.application.name" defaultValue="ticket-rush"/>
+        <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+                <includeContext>false</includeContext>
+                <customFields>{"app":"${APP_NAME}"}</customFields>
+            </encoder>
+        </appender>
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+        </root>
+    </springProfile>
+</configuration>

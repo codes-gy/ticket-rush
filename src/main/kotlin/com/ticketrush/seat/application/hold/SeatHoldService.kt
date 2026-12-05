@@ -8,6 +8,8 @@ import com.ticketrush.seat.domain.SeatStatus
 import com.ticketrush.seat.infrastructure.SeatHoldTarget
 import com.ticketrush.seat.infrastructure.SeatRepository
 import com.ticketrush.seat.presentation.SeatHoldResponse
+import io.micrometer.core.instrument.Counter
+import io.micrometer.core.instrument.MeterRegistry
 import org.slf4j.LoggerFactory
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
@@ -25,6 +27,7 @@ class SeatHoldService(
     private val queueService: QueueService,
     private val properties: SeatHoldProperties,
     strategies: List<SeatHoldStrategy>,
+    private val meterRegistry: MeterRegistry,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -33,13 +36,29 @@ class SeatHoldService(
             "알 수 없는 seat-hold.strategy=${properties.strategy} (가능한 값: ${strategies.joinToString { it.name }})",
         )
 
+    /** 선점 결과 지표 ticketrush_seat_hold_total{result=success|conflict|sold, strategy}. */
+    private val holdSuccess = holdCounter("success")
+    private val holdConflict = holdCounter("conflict")
+    private val holdSold = holdCounter("sold")
+
+    private fun holdCounter(result: String): Counter =
+        Counter.builder("ticketrush.seat.hold").description("좌석 선점 시도 결과")
+            .tag("result", result).tag("strategy", strategy.name).register(meterRegistry)
+
     fun hold(seatId: Long, userId: Long, entryToken: String?): SeatHoldResponse {
         val target = findTarget(seatId)
-        if (target.status == SeatStatus.SOLD) throw ConflictException("이미 판매된 좌석입니다. (seatId=$seatId)")
+        if (target.status == SeatStatus.SOLD) {
+            holdSold.increment()
+            throw ConflictException("이미 판매된 좌석입니다. (seatId=$seatId)")
+        }
         queueService.verifyEntryToken(target.concertId, userId, entryToken)
 
         val expiresAt = strategy.hold(target.concertId, seatId, userId, properties.ttl)
-            ?: throw ConflictException("다른 사용자가 선점 중인 좌석입니다. (seatId=$seatId)")
+        if (expiresAt == null) {
+            holdConflict.increment()
+            throw ConflictException("다른 사용자가 선점 중인 좌석입니다. (seatId=$seatId)")
+        }
+        holdSuccess.increment()
         return SeatHoldResponse(seatId = seatId, concertId = target.concertId, userId = userId, expiresAt = expiresAt)
     }
 
