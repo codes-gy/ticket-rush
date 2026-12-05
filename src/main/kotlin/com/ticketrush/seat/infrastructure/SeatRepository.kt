@@ -1,8 +1,93 @@
 package com.ticketrush.seat.infrastructure
 
 import com.ticketrush.seat.domain.Seat
+import com.ticketrush.seat.domain.SeatStatus
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Modifying
+import org.springframework.data.jpa.repository.Query
+import org.springframework.data.repository.query.Param
+import java.time.LocalDateTime
+
+/** 좌석 선점/확정에 필요한 최소 정보. 엔티티 전체(지연 로딩되는 concert 포함)를 읽지 않으려고 따로 둔다. */
+data class SeatHoldTarget(val seatId: Long, val concertId: Long, val status: SeatStatus)
 
 interface SeatRepository : JpaRepository<Seat, Long> {
     fun findByConcertId(concertId: Long): List<Seat>
+
+    @Query(
+        "select new com.ticketrush.seat.infrastructure.SeatHoldTarget(s.id, s.concert.id, s.status) " +
+            "from Seat s where s.id = :seatId",
+    )
+    fun findHoldTarget(@Param("seatId") seatId: Long): SeatHoldTarget?
+
+    /**
+     * DB 조건부 UPDATE 선점. "비어 있거나 선점이 만료된 좌석"일 때만 한 행이 바뀐다.
+     * 행 잠금은 UPDATE 한 문장 동안만 잡히므로, 같은 좌석에 동시에 들어온 요청 중 첫 번째만 1을 받고
+     * 나머지는 커밋된 결과를 다시 평가해 0을 받는다 (PostgreSQL READ COMMITTED의 재평가 동작).
+     */
+    @Modifying(clearAutomatically = true)
+    @Query(
+        "update Seat s set s.status = :held, s.heldByUserId = :userId, s.holdExpiresAt = :expiresAt, " +
+            "s.version = s.version + 1 " +
+            "where s.id = :seatId and (s.status = :available or (s.status = :held and s.holdExpiresAt < :now))",
+    )
+    fun tryHold(
+        @Param("seatId") seatId: Long,
+        @Param("userId") userId: Long,
+        @Param("now") now: LocalDateTime,
+        @Param("expiresAt") expiresAt: LocalDateTime,
+        @Param("available") available: SeatStatus = SeatStatus.AVAILABLE,
+        @Param("held") held: SeatStatus = SeatStatus.HELD,
+    ): Int
+
+    /** 확정 전 선점 연장. 본인의 유효한 선점이고 남은 시간이 [until]보다 짧을 때만 [until]로 늘린다. */
+    @Modifying(clearAutomatically = true)
+    @Query(
+        "update Seat s set s.holdExpiresAt = :until, s.version = s.version + 1 " +
+            "where s.id = :seatId and s.status = :held and s.heldByUserId = :userId " +
+            "and s.holdExpiresAt > :now and s.holdExpiresAt < :until",
+    )
+    fun extendHold(
+        @Param("seatId") seatId: Long,
+        @Param("userId") userId: Long,
+        @Param("now") now: LocalDateTime,
+        @Param("until") until: LocalDateTime,
+        @Param("held") held: SeatStatus = SeatStatus.HELD,
+    ): Int
+
+    /** 선점한 본인만 해제할 수 있다 (held_by_user_id 조건). */
+    @Modifying(clearAutomatically = true)
+    @Query(
+        "update Seat s set s.status = :available, s.heldByUserId = null, s.holdExpiresAt = null, " +
+            "s.version = s.version + 1 " +
+            "where s.id = :seatId and s.status = :held and s.heldByUserId = :userId",
+    )
+    fun releaseHold(
+        @Param("seatId") seatId: Long,
+        @Param("userId") userId: Long,
+        @Param("available") available: SeatStatus = SeatStatus.AVAILABLE,
+        @Param("held") held: SeatStatus = SeatStatus.HELD,
+    ): Int
+
+    /** 만료된 DB 선점을 AVAILABLE로 되돌린다. 선점 시점에도 만료 여부를 보지만, 조회 화면/통계를 위해 주기적으로 정리한다. */
+    @Modifying(clearAutomatically = true)
+    @Query(
+        "update Seat s set s.status = :available, s.heldByUserId = null, s.holdExpiresAt = null, " +
+            "s.version = s.version + 1 " +
+            "where s.status = :held and s.holdExpiresAt < :now",
+    )
+    fun releaseExpiredHolds(
+        @Param("now") now: LocalDateTime,
+        @Param("available") available: SeatStatus = SeatStatus.AVAILABLE,
+        @Param("held") held: SeatStatus = SeatStatus.HELD,
+    ): Int
+
+    /** 결제 확정. 이미 SOLD면 0을 돌려줘 이중 판매를 막는다. 선점 정보도 함께 지운다. */
+    @Modifying(clearAutomatically = true)
+    @Query(
+        "update Seat s set s.status = :sold, s.heldByUserId = null, s.holdExpiresAt = null, " +
+            "s.version = s.version + 1 " +
+            "where s.id = :seatId and s.status <> :sold",
+    )
+    fun markSold(@Param("seatId") seatId: Long, @Param("sold") sold: SeatStatus = SeatStatus.SOLD): Int
 }

@@ -34,3 +34,9 @@
 - 현재 `main`에서는 `queue:active-concerts`에서 콘서트 ID를 빼는 코드가 없어, 대기열이 빈 콘서트도 계속 순회합니다.
 - `ZPOPMIN`과 토큰 저장이 별도 명령이라, 그 사이 장애가 나면 꺼낸 사용자가 대기열과 허용 상태 양쪽에서 사라질 수 있습니다.
 - 앱 인스턴스를 여러 개 띄우면 각 인스턴스의 스케줄러가 모두 돌아 실제 입장 속도가 인스턴스 수만큼 늘어납니다. 현재는 단일 인스턴스를 전제로 합니다.
+
+### 이후 변경 (2026-12-05, 2차 고도화)
+
+- 위 세 가지 한계 중 "active-concerts가 정리되지 않음"과 "ZPOPMIN과 토큰 저장이 별도 명령"은 PR #2의 Lua 스크립트(`QueueRedisScripts`)로 해결됐습니다 ([기록](../troubleshooting/queue-state-transitions-not-atomic.md)).
+- "인스턴스마다 스케줄러가 돎"은 [ADR 0006](./0006-queue-scheduler-gate-key.md)의 게이트 키로 해결했습니다.
+- `register`는 이제 티켓 오픈 시각 전이거나 매진/종료된 콘서트면 403으로 막습니다 ([기록](../troubleshooting/queue-open-before-ticket-open.md)).

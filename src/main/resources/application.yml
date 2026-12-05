@@ -32,3 +32,9 @@ queue:
   allow-interval-ms: 3000 # 스케줄러가 이 주기(ms)마다 대기열 상위 인원을 입장 허용시킨다
   allow-batch-size: 5 # 한 번에 입장 허용시키는 인원 수
   entry-token-ttl-minutes: 5 # 입장 허용 후 좌석 선택 화면에 머물 수 있는 시간
+
+seat-hold:
+  strategy: ${SEAT_HOLD_STRATEGY:redis} # 좌석 선점 동시성 제어: redis(기본, SET NX PX) | db(조건부 UPDATE). docs/adr/0007 참고
+  ttl: 5m # 선점 유지 시간. 이 안에 예약을 확정하지 않으면 선점이 풀린다
+  confirm-window: 30s # 예약 확정을 시작하면 선점이 최소 이만큼 남도록 연장한다(확인~확정 사이 만료 방지)
+  expiry-sweep-interval-ms: 10000 # db 전략에서 만료된 선점을 AVAILABLE로 되돌리는 주기
