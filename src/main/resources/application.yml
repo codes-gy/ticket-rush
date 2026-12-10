@@ -10,7 +10,7 @@ spring:
   jpa:
     hibernate:
       ddl-auto: update # 개발 초기 단계 한정. 스키마가 안정화되면 Flyway/Liquibase 마이그레이션으로 전환 예정
-    show-sql: true
+    show-sql: ${JPA_SHOW_SQL:false} # true면 SQL이 로거를 거치지 않고 stdout에 바로 찍혀 JSON 로그 줄 사이에 섞인다
     properties:
       hibernate:
         format_sql: true
@@ -32,3 +32,30 @@ queue:
   allow-interval-ms: 3000 # 스케줄러가 이 주기(ms)마다 대기열 상위 인원을 입장 허용시킨다
   allow-batch-size: 5 # 한 번에 입장 허용시키는 인원 수
   entry-token-ttl-minutes: 5 # 입장 허용 후 좌석 선택 화면에 머물 수 있는 시간
+
+seat-hold:
+  strategy: ${SEAT_HOLD_STRATEGY:redis} # 좌석 선점 동시성 제어: redis(기본, SET NX PX) | db(조건부 UPDATE). docs/adr/0007 참고
+  ttl: 5m # 선점 유지 시간. 이 안에 예약을 확정하지 않으면 선점이 풀린다
+  confirm-window: 30s # 예약 확정을 시작하면 선점이 최소 이만큼 남도록 연장한다(확인~확정 사이 만료 방지)
+  expiry-sweep-interval-ms: 10000 # db 전략에서 만료된 선점을 AVAILABLE로 되돌리는 주기
+
+payment:
+  gateway: fake # 결제 승인 어댑터. 지금은 가짜 PG(fake)만 있다. 실제 PG를 호출하지 않는다. docs/adr/0008 참고
+  gateway-timeout: 5s # PG 승인 응답을 기다리는 최대 시간. 넘으면 결제 실패 + PG 취소 + 선점 해제
+  request-ttl: 10m # 승인되지 않은 결제 요청(PENDING)을 실패로 정리하기까지의 시간
+  stale-sweep-interval-ms: 60000 # 오래된 PENDING 결제 정리 주기
+  fake:
+    timeout-delay: 30s # 가짜 PG가 FAKE_TIMEOUT 결제에 응답하기까지 기다리는 시간(gateway-timeout보다 길어야 타임아웃이 재현된다)
+
+management:
+  # 운영에서는 MANAGEMENT_SERVER_PORT 환경변수로 actuator를 내부 전용 포트로 분리하는 것을 권장 (docs/adr/0009)
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus # env·beans·heapdump 등은 열지 않는다
+  endpoint:
+    health:
+      show-details: never
+  metrics:
+    tags:
+      application: ticket-rush

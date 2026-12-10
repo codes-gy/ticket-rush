@@ -13,11 +13,19 @@ import jakarta.persistence.Id
 import jakarta.persistence.JoinColumn
 import jakarta.persistence.ManyToOne
 import jakarta.persistence.Table
+import jakarta.persistence.UniqueConstraint
 import jakarta.persistence.Version
 import java.math.BigDecimal
+import java.time.LocalDateTime
 
 @Entity
-@Table(name = "seats")
+@Table(
+    name = "seats",
+    // 같은 콘서트에 같은 위치의 좌석이 두 행으로 생기면 그 자체로 중복 판매가 가능해지므로 DB에서 먼저 막는다.
+    uniqueConstraints = [
+        UniqueConstraint(name = "uk_seats_position", columnNames = ["concert_id", "section", "seat_row", "number"]),
+    ],
+)
 class Seat(
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "concert_id", nullable = false)
@@ -44,8 +52,8 @@ class Seat(
     var status: SeatStatus = SeatStatus.AVAILABLE,
 
     /**
-     * 낙관적 락(버전 컬럼) 방식. PLANNING.md 5장에서 제안한 "낙관적 락 vs 분산 락(Redisson) 비교"
-     * 실험을 위해 우선 반영해두었다. 분산 락 방식은 좌석 선점 기능 구현 시 별도로 추가한다.
+     * JPA 더티 체킹으로 좌석을 수정할 때의 동시 수정 감지용. 좌석 선점 자체는 이 컬럼이 아니라
+     * SeatHoldStrategy(Redis SET NX 또는 DB 조건부 UPDATE)로 제어한다 (docs/adr/0007 참고).
      */
     @Version
     var version: Long = 0,
@@ -53,6 +61,18 @@ class Seat(
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     var id: Long? = null
+        protected set
+
+    /**
+     * DB 조건부 UPDATE 전략(seat-hold.strategy=db)에서만 쓰는 선점 정보. Redis 전략에서는 선점 상태가
+     * Redis 키에만 있고 이 두 컬럼과 status는 결제 확정(SOLD) 전까지 AVAILABLE 그대로다.
+     */
+    @Column(name = "held_by_user_id")
+    var heldByUserId: Long? = null
+        protected set
+
+    @Column(name = "hold_expires_at")
+    var holdExpiresAt: LocalDateTime? = null
         protected set
 }
 
