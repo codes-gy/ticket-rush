@@ -29,6 +29,7 @@
 | 결제 없이 예약이 확정됨, 결제 재시도 시 중복 결제·중복 승인 위험 | 결제 요청(금액 = 좌석 가격 검증, `(user_id, Idempotency-Key)` 유니크) → 승인(`approval_started_at` 조건부 UPDATE로 PG 1회) → 확정, 실패·타임아웃 시 PG 취소 + 선점 해제 ([ADR 0008](./docs/adr/0008-payment-flow-fake-gateway-idempotency.md)) | 동시 요청 20건 → 결제 1건, 동시 승인 10건 → PG 호출 1번, PG 타임아웃 300ms → 1초 안에 실패·취소·해제 ([결제 상태 enum과 DB 제약](./docs/troubleshooting/payment-status-check-constraint.md)) |
 | 확정 직전 선점 만료 틈 (4차 리뷰) | 확인 + 연장을 한 번에(`claimForConfirm`) ([ADR 0007](./docs/adr/0007-seat-hold-redis-set-nx.md)) | [두 전략 모두 재현 테스트 실패 → 통과](./docs/troubleshooting/hold-expires-during-confirm.md) |
 | 선점 충돌·대기열 길이·결제 실패 사유를 운영 중에 볼 수 없음 | Actuator + Micrometer Prometheus 지표, JSON 로그 ([ADR 0009](./docs/adr/0009-observability-actuator-prometheus-json-logs.md)) | `ObservabilityTest`로 지표 증가·노출과 JSON 출력 확인 |
+| `ddl-auto: update`가 유니크 제약을 조용히 건너뛰고 enum check 제약을 갱신하지 않음 | Flyway 기준 마이그레이션 + `ddl-auto: validate`, 기존 DB 보정은 중복이 있으면 지우지 않고 멈춤 ([ADR 0010](./docs/adr/0010-flyway-baseline-and-validate.md)) | `FlywayMigrationTest`로 빈 DB와 기존 DB 확인, [옮기는 절차](./docs/db-migration.md) |
 | 같은 이메일 동시 가입 시 500 | DB 유니크 위반을 전역 핸들러에서 409로 | [20건 동시 → 201 1건, 409 19건](./docs/troubleshooting/signup-race-returns-500.md) |
 
 ---
@@ -39,6 +40,7 @@
 | :--- | :--- | :--- |
 | Language/Framework | Kotlin, Spring Boot 3.3, Spring Data JPA, Spring Security | 이전 프로젝트(`smart-order`)와 같은 스택을 이어서 사용 (`PLANNING.md` 3장) |
 | Database | PostgreSQL | 좌석/예약/결제처럼 정합성이 중요한 데이터를 관계형 DB로 관리 |
+| Migration | Flyway | 스키마 변경을 SQL 파일로 남기고, Hibernate는 `validate`만 함 ([ADR 0010](./docs/adr/0010-flyway-baseline-and-validate.md)) |
 | Cache/Queue | Redis | 대기열 순번을 ZSET으로 관리 (`waiting-api` 설계 재사용), 입장 토큰 TTL, 좌석 선점 키(`SET NX PX`) |
 | Auth | JWT (jjwt 0.12), BCrypt | 세션 없는(STATELESS) API 인증 |
 | Build | Gradle 8.10 (Kotlin DSL, Wrapper 포함), JDK 21 toolchain | |
@@ -169,6 +171,9 @@ Gradle Wrapper가 저장소에 포함되어 있어 Gradle을 따로 설치할 �
 ```bash
 ./gradlew bootRun
 ```
+스키마는 기동할 때 Flyway가 만듭니다. `ddl-auto: update`를 쓰던 이전 버전의 DB가 남아 있으면 기동이 멈추는데,
+[스키마 마이그레이션](./docs/db-migration.md)의 절차로 옮기거나 필요 없는 로컬 데이터라면 볼륨을 새로 만들어주세요.
+
 기동 후 `http://localhost:8080/health` 로 정상 기동 여부를 확인할 수 있습니다.
 
 ### 4. 부하 테스트 (k6, Docker)
@@ -200,6 +205,7 @@ docker run --rm --network <네트워크> -v "$PWD:/work" -w /work \
 | `ObservabilityTest` (5) | 선점·대기열 지표, health·prometheus 노출, 민감 엔드포인트 차단, JSON 로그 |
 | `SeatDuplicateRegistrationTest` (1) | 같은 좌석 두 번 등록 → 409 |
 | `ConcurrentSignUpTest` (1) | 같은 이메일 동시 가입 20건 → 201 1건, 409 19건 |
+| `FlywayMigrationTest` (4) | 빈 DB 마이그레이션 후 validate, 기존 DB의 빠진 제약 보정, 중복 좌석이 있으면 행을 남기고 중단 |
 | `TicketRushApplicationTests` (1) | 컨텍스트 로드 |
 
 ---
@@ -217,6 +223,5 @@ docker run --rm --network <네트워크> -v "$PWD:/work" -w /work \
 - 부하 테스트는 한 PC의 Docker Desktop에서 앱·DB·Redis·k6를 함께 돌린 결과입니다. 운영 환경 수치가 아닙니다.
 - 다중 인스턴스 입장 게이트는 같은 JVM 안의 서비스 두 개로만 검증했습니다. 실제 여러 대 배포에서는 미측정입니다.
 - `DataIntegrityViolationException`을 모두 409로 바꿉니다. 제약별 메시지 분리는 하지 않았습니다.
-- `ddl-auto: update`를 쓰고 있습니다. 이미 중복 좌석이 있는 DB에는 새 유니크 제약이 조용히 추가되지 않습니다. Flyway/Liquibase로 옮길 예정입니다.
-  enum 컬럼의 check 제약도 갱신되지 않아, enum 값을 추가하면 기존 DB에서 저장이 실패합니다([기록](./docs/troubleshooting/payment-status-check-constraint.md)).
+- `ddl-auto: update`로 만든 기존 DB는 자동으로 옮겨지지 않습니다. 중복 행을 확인하고 baseline을 한 번 켜야 합니다([절차](./docs/db-migration.md)).
 - ADMIN 계정 시딩 수단이 없습니다 (위 API 목록 참고).

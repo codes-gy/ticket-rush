@@ -21,7 +21,7 @@ import java.time.LocalDateTime
  * 결제 한 건. 상태 전이: PENDING -> SUCCESS | FAILED.
  * 승인 시작은 상태값이 아니라 [approvalStartedAt]을 조건부 UPDATE(`approval_started_at IS NULL`일 때만)로 채워 표시한다.
  * 그래서 승인 요청이 동시에 여러 번 와도 PG는 한 번만 호출된다. 상태 enum에 값을 늘리지 않은 이유: Hibernate 6이 만든
- * `payments_status_check` 제약은 ddl-auto=update로 갱신되지 않아, 기존 DB에서 새 값 저장이 실패한다(4차에서 실제로 겪음).
+ * `payments_status_check` 제약은 ddl-auto=update로 갱신되지 않아, 기존 DB에서 새 값 저장이 실패했다(4차에서 실제로 겪음).
  * (user_id, idempotency_key) 유니크로 같은 결제 요청을 재시도해도 결제가 두 개 생기지 않는다. docs/adr/0008 참고.
  */
 @Entity
