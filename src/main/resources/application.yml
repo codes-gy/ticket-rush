@@ -8,6 +8,7 @@ spring:
     password: ticket_rush
 
   jpa:
+    open-in-view: false # 요청이 끝날 때까지 DB 커넥션을 붙잡지 않는다. PG 호출이나 SSE 구독 중에 풀이 마르지 않게 한다
     hibernate:
       ddl-auto: validate # 스키마는 Flyway(db/migration)만 바꾼다. 엔티티와 다르면 기동이 실패한다. docs/adr/0010 참고
     show-sql: ${JPA_SHOW_SQL:false} # true면 SQL이 로거를 거치지 않고 stdout에 바로 찍혀 JSON 로그 줄 사이에 섞인다
@@ -19,6 +20,11 @@ spring:
     redis:
       host: localhost
       port: 6379
+
+  task:
+    scheduling:
+      pool:
+        size: 4 # PG 응답을 기다리는 정리 작업이 대기열 입장 스케줄러를 막지 않게 한다
 
 server:
   port: 8080
@@ -36,14 +42,23 @@ queue:
 seat-hold:
   strategy: ${SEAT_HOLD_STRATEGY:redis} # 좌석 선점 동시성 제어: redis(기본, SET NX PX) | db(조건부 UPDATE). docs/adr/0007 참고
   ttl: 5m # 선점 유지 시간. 이 안에 예약을 확정하지 않으면 선점이 풀린다
+  max-per-user: ${SEAT_HOLD_MAX_PER_USER:4} # 한 사용자가 한 공연에서 선점하거나 산 좌석 수의 상한. docs/adr/0012 참고
   confirm-window: 30s # 예약 확정을 시작하면 선점이 최소 이만큼 남도록 연장한다(확인~확정 사이 만료 방지)
-  expiry-sweep-interval-ms: 10000 # db 전략에서 만료된 선점을 AVAILABLE로 되돌리는 주기
+  expiry-sweep-interval-ms: 1000 # 만료된 선점을 찾아 구독자에게 알리는 주기. db 전략은 이때 좌석을 AVAILABLE로 되돌린다
+
+seat-stream: # 실시간 좌석 현황(SSE). docs/adr/0013 참고
+  flush-interval: 200ms # 이 시간 동안 모인 변경을 한 번에 읽어 보낸다
+  resync-interval: 30s # 놓친 알림이 있어도 맞도록 구독 중인 공연의 전체 좌석을 다시 읽어 비교하는 주기
+  heartbeat-interval: 15s # 끊긴 연결을 찾고 중간 프록시가 연결을 닫지 않게 하는 빈 이벤트
+  timeout: 30m # 한 연결의 최대 시간. 브라우저 EventSource는 끊기면 다시 연결한다
 
 payment:
   gateway: fake # 결제 승인 어댑터. 지금은 가짜 PG(fake)만 있다. 실제 PG를 호출하지 않는다. docs/adr/0008 참고
   gateway-timeout: 5s # PG 승인 응답을 기다리는 최대 시간. 넘으면 결제 실패 + PG 취소 + 선점 해제
   request-ttl: 10m # 승인되지 않은 결제 요청(PENDING)을 실패로 정리하기까지의 시간
   stale-sweep-interval-ms: 60000 # 오래된 PENDING 결제 정리 주기
+  refund-lease: 1m # 환불을 시작하고 이만큼 지나도 끝나지 않으면 끊긴 것으로 보고 다시 시도한다(gateway-timeout보다 길어야 한다)
+  refund-retry-interval-ms: 60000 # 끝나지 않은 예약 취소(CANCELLING) 재시도 주기
   fake:
     timeout-delay: 30s # 가짜 PG가 FAKE_TIMEOUT 결제에 응답하기까지 기다리는 시간(gateway-timeout보다 길어야 타임아웃이 재현된다)
 

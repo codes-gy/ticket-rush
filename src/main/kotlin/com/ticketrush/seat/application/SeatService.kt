@@ -3,6 +3,7 @@ package com.ticketrush.seat.application
 import com.ticketrush.concert.application.ConcertService
 import com.ticketrush.seat.application.hold.SeatHoldService
 import com.ticketrush.seat.domain.Seat
+import com.ticketrush.seat.domain.SeatStatus
 import com.ticketrush.seat.infrastructure.SeatRepository
 import com.ticketrush.seat.presentation.SeatBulkCreateRequest
 import com.ticketrush.seat.presentation.SeatResponse
@@ -34,7 +35,17 @@ class SeatService(
     @Transactional(readOnly = true)
     fun findByConcertId(concertId: Long): List<SeatResponse> {
         concertService.getConcertOrThrow(concertId) // 존재하지 않는 콘서트면 여기서 404
-        val seats = seatRepository.findByConcertId(concertId)
+        return toResponses(concertId, seatRepository.findByConcertId(concertId))
+    }
+
+    /** 좌석의 현재 상태. [seatIds]가 null이면 공연의 전체 좌석. */
+    @Transactional(readOnly = true)
+    fun findStatuses(concertId: Long, seatIds: Collection<Long>? = null): Map<Long, SeatStatus> {
+        val seats = if (seatIds == null) seatRepository.findByConcertId(concertId) else seatRepository.findAllById(seatIds)
+        return toResponses(concertId, seats).associate { it.id to it.status }
+    }
+
+    private fun toResponses(concertId: Long, seats: List<Seat>): List<SeatResponse> {
         val heldIds = seatHoldService.heldSeatIds(concertId, seats)
         return seats.map { SeatResponse.from(it, held = it.id in heldIds) }
     }

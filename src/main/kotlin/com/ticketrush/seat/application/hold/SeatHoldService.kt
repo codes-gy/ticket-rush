@@ -3,6 +3,7 @@ package com.ticketrush.seat.application.hold
 import com.ticketrush.common.exception.ConflictException
 import com.ticketrush.common.exception.NotFoundException
 import com.ticketrush.queue.application.QueueService
+import com.ticketrush.seat.application.stream.SeatChangePublisher
 import com.ticketrush.seat.domain.Seat
 import com.ticketrush.seat.domain.SeatStatus
 import com.ticketrush.seat.infrastructure.SeatHoldTarget
@@ -19,7 +20,8 @@ import org.springframework.stereotype.Service
  *
  * 1. 좌석 존재/판매 여부 확인 (SOLD면 409)
  * 2. 대기열 입장 토큰 확인 — 그 콘서트 대기열을 통과한 본인만 선점 가능 (아니면 403)
- * 3. 전략으로 선점 시도 — 같은 좌석 동시 요청 중 하나만 성공, 나머지는 409
+ * 3. 전략으로 선점 시도 — 같은 좌석 동시 요청 중 하나만 성공, 나머지는 409. 1인당 선점 수를 넘어도 409
+ * 4. 상태가 바뀌었으면 (커밋 뒤에) 구독자에게 알린다 ([SeatChangePublisher])
  */
 @Service
 class SeatHoldService(
@@ -28,6 +30,7 @@ class SeatHoldService(
     private val properties: SeatHoldProperties,
     strategies: List<SeatHoldStrategy>,
     private val meterRegistry: MeterRegistry,
+    private val seatChangePublisher: SeatChangePublisher,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -36,10 +39,15 @@ class SeatHoldService(
             "알 수 없는 seat-hold.strategy=${properties.strategy} (가능한 값: ${strategies.joinToString { it.name }})",
         )
 
-    /** 선점 결과 지표 ticketrush_seat_hold_total{result=success|conflict|sold, strategy}. */
+    init {
+        require(properties.maxPerUser >= 1) { "seat-hold.max-per-user는 1 이상이어야 합니다. (${properties.maxPerUser})" }
+    }
+
+    /** 선점 결과 지표 ticketrush_seat_hold_total{result=success|conflict|sold|limit, strategy}. */
     private val holdSuccess = holdCounter("success")
     private val holdConflict = holdCounter("conflict")
     private val holdSold = holdCounter("sold")
+    private val holdLimit = holdCounter("limit")
 
     private fun holdCounter(result: String): Counter =
         Counter.builder("ticketrush.seat.hold").description("좌석 선점 시도 결과")
@@ -53,12 +61,18 @@ class SeatHoldService(
         }
         queueService.verifyEntryToken(target.concertId, userId, entryToken)
 
-        val expiresAt = strategy.hold(target.concertId, seatId, userId, properties.ttl)
+        val expiresAt = try {
+            strategy.hold(target.concertId, seatId, userId, properties.ttl)
+        } catch (e: SeatHoldLimitExceededException) {
+            holdLimit.increment()
+            throw e
+        }
         if (expiresAt == null) {
             holdConflict.increment()
             throw ConflictException("다른 사용자가 선점 중인 좌석입니다. (seatId=$seatId)")
         }
         holdSuccess.increment()
+        seatChangePublisher.publish(target.concertId, listOf(seatId))
         return SeatHoldResponse(seatId = seatId, concertId = target.concertId, userId = userId, expiresAt = expiresAt)
     }
 
@@ -67,6 +81,13 @@ class SeatHoldService(
         if (!strategy.release(target.concertId, seatId, userId)) {
             throw ConflictException("본인이 선점한 좌석이 아니거나 선점이 이미 만료되었습니다. (seatId=$seatId)")
         }
+        seatChangePublisher.publish(target.concertId, listOf(seatId))
+    }
+
+    /** 결제가 끝난 뒤(성공, 실패 모두) 선점을 정리한다. 이미 풀렸어도 오류가 아니다. 판매됐을 수 있으므로 항상 알린다. */
+    fun releaseAfterPayment(target: SeatHoldTarget, userId: Long) {
+        strategy.release(target.concertId, target.seatId, userId)
+        seatChangePublisher.publish(target.concertId, listOf(target.seatId))
     }
 
     /** 확정 직전 선점 확인 + 연장 ([SeatHoldStrategy.claimForConfirm]). 선점자가 아니면 false. */
@@ -80,10 +101,11 @@ class SeatHoldService(
     fun findTarget(seatId: Long): SeatHoldTarget =
         seatRepository.findHoldTarget(seatId) ?: throw NotFoundException("존재하지 않는 좌석입니다. (id=$seatId)")
 
-    /** 만료된 선점 정리 (DB 전략만 해당, Redis 전략은 TTL이 처리하므로 아무것도 하지 않는다). */
-    @Scheduled(fixedDelayString = "\${seat-hold.expiry-sweep-interval-ms:10000}")
+    /** 만료된 선점을 정리하고 알린다. 여러 서버에서 돌아도 좌석마다 한 서버만 정리한다. */
+    @Scheduled(fixedDelayString = "\${seat-hold.expiry-sweep-interval-ms:1000}")
     fun releaseExpired() {
         val released = strategy.releaseExpired()
-        if (released > 0) log.info("만료된 좌석 선점 {}건 해제", released)
+        released.groupBy({ it.concertId }, { it.seatId }).forEach { (concertId, seatIds) -> seatChangePublisher.publish(concertId, seatIds) }
+        if (released.isNotEmpty()) log.info("만료된 좌석 선점 {}건 해제", released.size)
     }
 }

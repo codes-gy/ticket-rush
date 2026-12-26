@@ -5,10 +5,12 @@ import com.ticketrush.common.exception.ForbiddenException
 import com.ticketrush.concert.domain.Concert
 import com.ticketrush.concert.infrastructure.ConcertRepository
 import com.ticketrush.queue.infrastructure.QueueRedisKeys
+import com.ticketrush.reservation.application.ReservationCancelService
 import com.ticketrush.reservation.application.ReservationService
 import com.ticketrush.reservation.domain.Reservation
 import com.ticketrush.reservation.domain.ReservationStatus
 import com.ticketrush.reservation.infrastructure.ReservationRepository
+import com.ticketrush.seat.application.hold.SeatHoldLimitExceededException
 import com.ticketrush.seat.application.hold.SeatHoldService
 import com.ticketrush.seat.domain.Seat
 import com.ticketrush.seat.domain.SeatGrade
@@ -42,6 +44,7 @@ import java.util.concurrent.TimeUnit
 abstract class SeatHoldScenarioTest {
     @Autowired lateinit var seatHoldService: SeatHoldService
     @Autowired lateinit var reservationService: ReservationService
+    @Autowired lateinit var reservationCancelService: ReservationCancelService
     @Autowired lateinit var concertRepository: ConcertRepository
     @Autowired lateinit var seatRepository: SeatRepository
     @Autowired lateinit var userRepository: UserRepository
@@ -51,7 +54,7 @@ abstract class SeatHoldScenarioTest {
 
     abstract val expectedStrategy: String
 
-    private var concertId: Long = 0
+    protected var concertId: Long = 0
     private var seatId: Long = 0
 
     @BeforeEach
@@ -79,7 +82,7 @@ abstract class SeatHoldScenarioTest {
         return token
     }
 
-    private fun newUser(): Long =
+    protected fun newUser(): Long =
         userRepository.save(User(email = "hold-${UUID.randomUUID()}@example.com", password = "x", name = "u")).id!!
 
     @Test
@@ -211,6 +214,110 @@ abstract class SeatHoldScenarioTest {
 
         assertThat(reservationRepository.countBySeatId(seatId)).isEqualTo(1)
         assertThat(seatRepository.findById(seatId).get().status).isNotEqualTo(SeatStatus.SOLD) // 트랜잭션 롤백
+    }
+
+    protected fun newSeats(count: Int): List<Long> = (1..count).map {
+        seatRepository.save(
+            Seat(
+                concert = concertRepository.getReferenceById(concertId),
+                section = "L", row = "1", number = it, grade = SeatGrade.R, price = BigDecimal("1000"),
+            ),
+        ).id!!
+    }
+
+    /** 좌석마다 동시에 선점을 시도하고 성공한 좌석만 돌려준다. 한도 초과(409)가 아닌 오류는 그대로 던진다. */
+    private fun holdConcurrently(userId: Long, seatIds: List<Long>, before: () -> Unit = {}): List<Long> {
+        val token = admit(userId)
+        val pool = Executors.newFixedThreadPool(seatIds.size + 1)
+        val start = CountDownLatch(1)
+        try {
+            val other = pool.submit { start.await(); before() }
+            val futures = seatIds.map { id ->
+                pool.submit(
+                    Callable {
+                        start.await()
+                        try {
+                            seatHoldService.hold(id, userId, token)
+                            id
+                        } catch (e: SeatHoldLimitExceededException) {
+                            null
+                        }
+                    },
+                )
+            }
+            start.countDown()
+            other.get(30, TimeUnit.SECONDS)
+            return futures.mapNotNull { it.get(30, TimeUnit.SECONDS) }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `한 사용자가 서로 다른 좌석 20개를 동시에 선점해도 공연당 4개까지만 성공한다`() {
+        val seats = newSeats(20)
+        val user = newUser()
+
+        val held = holdConcurrently(user, seats)
+
+        assertThat(held).hasSize(4)
+        assertThat(seats.filter { seatHoldService.holderOf(seatHoldService.findTarget(it)) == user }).hasSameElementsAs(held)
+        // 한도에 걸린 좌석은 다른 사용자가 바로 선점할 수 있고, 이미 선점한 좌석을 다시 요청하면 그대로 성공한다.
+        seatHoldService.hold((seats - held.toSet()).first(), 2, admit(2))
+        seatHoldService.hold(held.first(), user, admit(user))
+    }
+
+    @Test
+    fun `해제하거나 만료되면 선점 수가 줄고 다른 공연의 선점은 세지 않는다`() {
+        val seats = newSeats(6)
+        val user = newUser()
+        val token = admit(user)
+        seats.take(3).forEach { seatHoldService.hold(it, user, token) }
+        assertThat(seatHoldService.strategy.hold(concertId, seats[3], user, Duration.ofMillis(300))).isNotNull()
+        assertThatThrownBy { seatHoldService.hold(seats[4], user, token) }.isInstanceOf(SeatHoldLimitExceededException::class.java)
+
+        Thread.sleep(600) // seats[3] 만료
+        seatHoldService.hold(seats[4], user, token)
+        assertThatThrownBy { seatHoldService.hold(seats[5], user, token) }.isInstanceOf(SeatHoldLimitExceededException::class.java)
+
+        seatHoldService.release(seats[0], user)
+        seatHoldService.hold(seats[5], user, token)
+
+        setUp() // 새 공연
+        seatHoldService.hold(seatId, user, admit(user))
+    }
+
+    @Test
+    fun `확정한 좌석은 계속 세고 취소하면 줄어든다`() {
+        val seats = newSeats(6)
+        val user = newUser()
+        val token = admit(user)
+        seats.take(4).forEach { seatHoldService.hold(it, user, token) }
+        val reservation = reservationService.confirm(user, seats[0])
+        assertThatThrownBy { seatHoldService.hold(seats[4], user, token) }.isInstanceOf(SeatHoldLimitExceededException::class.java)
+
+        reservationCancelService.cancel(user, reservation.id)
+
+        seatHoldService.hold(seats[4], user, token)
+        assertThatThrownBy { seatHoldService.hold(seats[5], user, token) }.isInstanceOf(SeatHoldLimitExceededException::class.java)
+    }
+
+    @Test
+    fun `확정하는 순간에 선점을 몰아 요청해도 확정한 좌석까지 합쳐 4개를 넘지 않는다`() {
+        repeat(10) { round ->
+            setUp()
+            val seats = newSeats(12)
+            val user = newUser()
+            val token = admit(user)
+            seats.take(3).forEach { seatHoldService.hold(it, user, token) }
+
+            holdConcurrently(user, seats.drop(3)) { reservationService.confirm(user, seats[0]) }
+
+            val held = seats.count { seatHoldService.holderOf(seatHoldService.findTarget(it)) == user }
+            val sold = seats.count { seatHoldService.findTarget(it).status == SeatStatus.SOLD }
+            assertThat(sold).isEqualTo(1)
+            assertThat(held + sold).describedAs("round $round").isEqualTo(4)
+        }
     }
 
     @Test

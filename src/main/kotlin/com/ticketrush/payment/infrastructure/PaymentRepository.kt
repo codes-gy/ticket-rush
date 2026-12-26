@@ -49,4 +49,39 @@ interface PaymentRepository : JpaRepository<Payment, Long> {
         @Param("before") before: LocalDateTime,
         @Param("pending") pending: PaymentStatus = PaymentStatus.PENDING,
     ): List<Long>
+
+    fun findByReservationId(reservationId: Long): Payment?
+
+    /**
+     * 환불 시작 표시. 1이면 이 요청이 PG 취소를 호출할 권한을 얻은 것이다.
+     * [staleBefore]보다 먼저 시작한 시도는 도중에 끊긴 것으로 보고 다시 잡는다.
+     */
+    @Modifying(clearAutomatically = true)
+    @Query(
+        "update Payment p set p.refundStartedAt = :now where p.id = :id and p.status = :success " +
+            "and (p.refundStartedAt is null or p.refundStartedAt < :staleBefore)",
+    )
+    fun markRefundStarted(
+        @Param("id") id: Long,
+        @Param("now") now: LocalDateTime,
+        @Param("staleBefore") staleBefore: LocalDateTime,
+        @Param("success") success: PaymentStatus = PaymentStatus.SUCCESS,
+    ): Int
+
+    /** PG가 취소에 실패했다. 시작 표시를 지워 바로 다시 시도할 수 있게 한다. 다른 시도가 이미 이어받았으면 건드리지 않는다. */
+    @Modifying(clearAutomatically = true)
+    @Query("update Payment p set p.refundStartedAt = null where p.id = :id and p.status = :success and p.refundStartedAt = :startedAt")
+    fun clearRefundStarted(
+        @Param("id") id: Long,
+        @Param("startedAt") startedAt: LocalDateTime,
+        @Param("success") success: PaymentStatus = PaymentStatus.SUCCESS,
+    ): Int
+
+    @Modifying(clearAutomatically = true)
+    @Query("update Payment p set p.status = :refunded, p.refundedAt = :now where p.id = :id")
+    fun markRefunded(
+        @Param("id") id: Long,
+        @Param("now") now: LocalDateTime,
+        @Param("refunded") refunded: PaymentStatus = PaymentStatus.REFUNDED,
+    ): Int
 }

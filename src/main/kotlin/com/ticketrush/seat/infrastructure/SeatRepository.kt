@@ -73,18 +73,29 @@ interface SeatRepository : JpaRepository<Seat, Long> {
         @Param("held") held: SeatStatus = SeatStatus.HELD,
     ): Int
 
-    /** 만료된 DB 선점을 AVAILABLE로 되돌린다. 선점 시점에도 만료 여부를 보지만, 조회 화면/통계를 위해 주기적으로 정리한다. */
-    @Modifying(clearAutomatically = true)
+    /**
+     * 만료된 DB 선점을 AVAILABLE로 되돌리고 되돌린 좌석의 [공연 ID, 좌석 ID]를 돌려준다.
+     * 선점 시점에도 만료 여부를 보지만, 만료를 구독자에게 알리고 통계를 맞추려고 주기적으로 정리한다.
+     */
     @Query(
-        "update Seat s set s.status = :available, s.heldByUserId = null, s.holdExpiresAt = null, " +
-            "s.version = s.version + 1 " +
-            "where s.status = :held and s.holdExpiresAt < :now",
+        "update seats set status = 'AVAILABLE', held_by_user_id = null, hold_expires_at = null, version = version + 1 " +
+            "where status = 'HELD' and hold_expires_at < :now returning concert_id, id",
+        nativeQuery = true,
     )
-    fun releaseExpiredHolds(
-        @Param("now") now: LocalDateTime,
-        @Param("available") available: SeatStatus = SeatStatus.AVAILABLE,
-        @Param("held") held: SeatStatus = SeatStatus.HELD,
-    ): Int
+    fun releaseExpiredHolds(@Param("now") now: LocalDateTime): List<Array<Any>>
+
+    /** 같은 사용자의 같은 공연 선점을 트랜잭션이 끝날 때까지 한 줄로 세운다. 다른 사용자는 기다리지 않는다. */
+    @Query("select cast(pg_advisory_xact_lock(hashtextextended(:key, 0)) as text)", nativeQuery = true)
+    fun lockUserHolds(@Param("key") key: String): String
+
+    /** 유효한 선점과 산 좌석(취소가 끝나지 않은 것 포함)의 합. 한 문장으로 세어 확정 도중에도 빠지거나 겹치지 않는다. */
+    @Query(
+        "select (select count(*) from seats where status = 'HELD' and held_by_user_id = :userId " +
+            "and concert_id = :concertId and hold_expires_at > :now) " +
+            "+ (select count(*) from reservations where user_id = :userId and concert_id = :concertId and active_seat_id is not null)",
+        nativeQuery = true,
+    )
+    fun countHeldAndBought(@Param("concertId") concertId: Long, @Param("userId") userId: Long, @Param("now") now: LocalDateTime): Long
 
     /** 결제 확정. 이미 SOLD면 0을 돌려줘 이중 판매를 막는다. 선점 정보도 함께 지운다. */
     @Modifying(clearAutomatically = true)
@@ -94,4 +105,13 @@ interface SeatRepository : JpaRepository<Seat, Long> {
             "where s.id = :seatId and s.status <> :sold",
     )
     fun markSold(@Param("seatId") seatId: Long, @Param("sold") sold: SeatStatus = SeatStatus.SOLD): Int
+
+    /** 예약 취소. 판매된 좌석을 다시 판매 가능으로 돌린다. */
+    @Modifying(clearAutomatically = true)
+    @Query("update Seat s set s.status = :available, s.version = s.version + 1 where s.id = :seatId and s.status = :sold")
+    fun releaseSold(
+        @Param("seatId") seatId: Long,
+        @Param("available") available: SeatStatus = SeatStatus.AVAILABLE,
+        @Param("sold") sold: SeatStatus = SeatStatus.SOLD,
+    ): Int
 }

@@ -18,7 +18,7 @@ import java.math.BigDecimal
 import java.time.LocalDateTime
 
 /**
- * 결제 한 건. 상태 전이: PENDING -> SUCCESS | FAILED.
+ * 결제 한 건. 상태 전이: PENDING -> SUCCESS | FAILED, SUCCESS -> REFUNDED(예약 취소).
  * 승인 시작은 상태값이 아니라 [approvalStartedAt]을 조건부 UPDATE(`approval_started_at IS NULL`일 때만)로 채워 표시한다.
  * 그래서 승인 요청이 동시에 여러 번 와도 PG는 한 번만 호출된다. 상태 enum에 값을 늘리지 않은 이유: Hibernate 6이 만든
  * `payments_status_check` 제약은 ddl-auto=update로 갱신되지 않아, 기존 DB에서 새 값 저장이 실패했다(4차에서 실제로 겪음).
@@ -73,6 +73,13 @@ class Payment(
     /** 실패 사유 코드 (DECLINED:..., PG_TIMEOUT, HOLD_EXPIRED, AMOUNT_MISMATCH, PG_ERROR, ALREADY_SOLD, EXPIRED). */
     @Column(name = "failure_reason")
     var failureReason: String? = null
+
+    /** 환불(PG 취소)을 시작한 시각. SUCCESS인데 값이 있으면 환불을 처리 중이다. PG가 실패를 알리면 다시 null이 된다. */
+    @Column(name = "refund_started_at")
+    var refundStartedAt: LocalDateTime? = null
+
+    @Column(name = "refunded_at")
+    var refundedAt: LocalDateTime? = null
 }
 
-enum class PaymentStatus { PENDING, SUCCESS, FAILED }
+enum class PaymentStatus { PENDING, SUCCESS, FAILED, REFUNDED }

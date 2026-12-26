@@ -15,7 +15,7 @@
 - **업무 지표 (Micrometer → Prometheus)**
   | 지표 | 종류 | 태그 | 위치 |
   | :--- | :--- | :--- | :--- |
-  | `ticketrush_seat_hold_total` | counter | `result`=success·conflict·sold, `strategy`=redis·db | `SeatHoldService.hold` |
+  | `ticketrush_seat_hold_total` | counter | `result`=success, conflict, sold, limit, `strategy`=redis·db | `SeatHoldService.hold` |
   | `ticketrush_queue_waiting` | gauge | `concertId` (대기열이 있는 콘서트만) | `QueueMetrics` (5초마다 ZCARD) |
   | `ticketrush_queue_active_concerts` | gauge | — | `QueueMetrics` |
   | `ticketrush_payment_total` | counter | `result`=success·declined·pg_timeout·pg_error·hold_expired·amount_mismatch·already_sold·expired·approval_stuck | `PaymentService` |

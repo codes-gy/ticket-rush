@@ -13,19 +13,28 @@ import java.time.LocalDateTime
  *
  * `UPDATE seats SET status='HELD', held_by_user_id=?, hold_expires_at=? WHERE id=? AND (status='AVAILABLE' OR
  * (status='HELD' AND hold_expires_at < now))` — 바뀐 행이 1이면 성공, 0이면 이미 누가 선점했거나 판매된 좌석이다.
+ * 1인당 선점 수는 사용자와 공연별 advisory lock으로 같은 사용자의 요청만 한 줄로 세운 뒤 센다.
  * 만료 판단에 쓰는 now는 애플리케이션 시각이다 (여러 인스턴스 사이 시계 오차만큼 만료가 앞뒤로 흔들릴 수 있다).
  */
 @Component
 class DbSeatHoldStrategy(
     private val seatRepository: SeatRepository,
+    private val properties: SeatHoldProperties,
 ) : SeatHoldStrategy {
     override val name: String = NAME
 
     @Transactional
     override fun hold(concertId: Long, seatId: Long, userId: Long, ttl: Duration): LocalDateTime? {
+        seatRepository.lockUserHolds("seat-hold:$concertId:$userId")
         val now = LocalDateTime.now()
         val expiresAt = now.plus(ttl)
-        if (seatRepository.tryHold(seatId, userId, now, expiresAt) == 1) return expiresAt
+        if (seatRepository.tryHold(seatId, userId, now, expiresAt) == 1) {
+            // 방금 잡은 좌석까지 센다. 넘으면 예외로 트랜잭션을 되돌려 선점을 취소한다.
+            if (seatRepository.countHeldAndBought(concertId, userId, now) > properties.maxPerUser) {
+                throw SeatHoldLimitExceededException(properties.maxPerUser)
+            }
+            return expiresAt
+        }
 
         // 0행: 다른 사람이 선점했거나, 본인이 이미 선점 중이다. 본인이면 기존 만료 시각을 그대로 돌려준다 (멱등).
         val seat = seatRepository.findById(seatId).orElse(null) ?: return null
@@ -63,7 +72,8 @@ class DbSeatHoldStrategy(
     }
 
     @Transactional
-    override fun releaseExpired(): Int = seatRepository.releaseExpiredHolds(LocalDateTime.now())
+    override fun releaseExpired(): List<ExpiredHold> = seatRepository.releaseExpiredHolds(LocalDateTime.now())
+        .map { (concertId, seatId) -> ExpiredHold((concertId as Number).toLong(), (seatId as Number).toLong()) }
 
     private fun Seat.isActivelyHeldBy(userId: Long, now: LocalDateTime): Boolean =
         status == SeatStatus.HELD && heldByUserId == userId && holdExpiresAt?.isAfter(now) == true

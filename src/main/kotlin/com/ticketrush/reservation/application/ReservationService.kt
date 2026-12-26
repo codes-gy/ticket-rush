@@ -1,15 +1,19 @@
 package com.ticketrush.reservation.application
 
+import com.ticketrush.common.exception.BadRequestException
 import com.ticketrush.common.exception.ConflictException
 import com.ticketrush.common.exception.ForbiddenException
+import com.ticketrush.common.exception.NotFoundException
 import com.ticketrush.concert.infrastructure.ConcertRepository
 import com.ticketrush.reservation.domain.Reservation
 import com.ticketrush.reservation.domain.ReservationStatus
 import com.ticketrush.reservation.infrastructure.ReservationRepository
+import com.ticketrush.reservation.presentation.ReservationDetailResponse
 import com.ticketrush.reservation.presentation.ReservationResponse
 import com.ticketrush.seat.application.hold.SeatHoldService
 import com.ticketrush.seat.infrastructure.SeatRepository
 import com.ticketrush.user.infrastructure.UserRepository
+import org.springframework.data.domain.PageRequest
 import org.springframework.stereotype.Service
 import org.springframework.transaction.support.TransactionTemplate
 
@@ -54,7 +58,23 @@ class ReservationService(
             )
         }!!
 
-        seatHoldService.strategy.release(target.concertId, seatId, userId)
+        seatHoldService.releaseAfterPayment(target, userId)
         return ReservationResponse(id = requireNotNull(reservation.id), seatId = seatId, userId = userId, status = reservation.status)
+    }
+
+    fun findMine(userId: Long, page: Int, size: Int): List<ReservationDetailResponse> {
+        if (page < 0 || size !in 1..MAX_PAGE_SIZE) throw BadRequestException("page는 0 이상, size는 1~${MAX_PAGE_SIZE}이어야 합니다.")
+        return reservationRepository.findDetailsByUserId(userId, PageRequest.of(page, size)).map { ReservationDetailResponse.from(it) }
+    }
+
+    fun findOne(userId: Long, reservationId: Long): ReservationDetailResponse {
+        val ownerId = reservationRepository.findOwnerId(reservationId)
+            ?: throw NotFoundException("존재하지 않는 예약입니다. (id=$reservationId)")
+        if (ownerId != userId) throw ForbiddenException("본인의 예약만 볼 수 있습니다.")
+        return ReservationDetailResponse.from(reservationRepository.findDetail(reservationId)!!)
+    }
+
+    companion object {
+        private const val MAX_PAGE_SIZE = 100
     }
 }
