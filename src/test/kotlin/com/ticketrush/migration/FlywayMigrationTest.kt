@@ -101,6 +101,61 @@ class FlywayMigrationTest {
         assertThat(jdbc.queryForObject("select count(*) from seats", Long::class.java)).isEqualTo(2)
     }
 
+    @Test
+    fun `유니크 제약 다섯 개를 모두 채우고, 이름만 다른 제약은 또 만들지 않는다`() {
+        legacySchema()
+        uniqueConstraints().filterNot { it.startsWith("seats ") }.forEach {
+            val (table, name) = it.split(" ")
+            jdbc.execute("alter table $table drop constraint $name")
+        }
+        jdbc.execute("alter table seats rename constraint uk_seats_position to custom_name")
+        insertSeat(number = 1)
+        insertUser("a@example.com")
+        repeat(2) { insertReservation(activeSeatId = null) } // 취소된 예약은 여러 개여도 중복이 아니다
+
+        flyway(baselineOnMigrate = true).migrate()
+
+        assertThat(uniqueConstraints()).containsExactlyInAnyOrder(
+            "users uk6dotkott2kjsp8vw4d0m25fb7",
+            "seats custom_name",
+            "reservations ukgi8mid9hipo5uggcodlilnkga",
+            "payments uke7qdxh4fch1yfisduker8j6w2",
+            "payments uk_payments_user_idempotency",
+        )
+    }
+
+    @Test
+    fun `여러 테이블에 중복이 있으면 한 번에 모두 알린다`() {
+        legacySchema()
+        jdbc.execute("alter table users drop constraint uk6dotkott2kjsp8vw4d0m25fb7")
+        jdbc.execute("alter table reservations drop constraint ukgi8mid9hipo5uggcodlilnkga")
+        insertSeat(number = 1)
+        repeat(2) { insertUser("a@example.com") }
+        repeat(2) { insertReservation(activeSeatId = 1) }
+
+        assertThatThrownBy { flyway(baselineOnMigrate = true).migrate() }
+            .hasMessageContaining("users (email)")
+            .hasMessageContaining("reservations (active_seat_id)")
+    }
+
+    private fun uniqueConstraints(): List<String> = jdbc.queryForList(
+        "select conrelid::regclass || ' ' || conname from pg_constraint " +
+            "where contype = 'u' and connamespace = 'public'::regnamespace and conrelid::regclass::text <> 'flyway_schema_history'",
+        String::class.java,
+    )
+
+    private fun insertUser(email: String) {
+        jdbc.update("insert into users (email, name, password, role) values (?, 'u', 'x', 'USER')", email)
+    }
+
+    private fun insertReservation(activeSeatId: Long?) {
+        jdbc.update(
+            "insert into reservations (user_id, seat_id, concert_id, status, active_seat_id) " +
+                "select min(u.id), 1, 1, 'CONFIRMED', cast(? as bigint) from users u",
+            activeSeatId,
+        )
+    }
+
     private fun insertSeat(number: Int) {
         jdbc.update(
             "insert into concerts (id, title, artist, venue, performed_at, ticket_open_at, status) " +

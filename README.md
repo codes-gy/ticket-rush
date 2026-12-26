@@ -205,7 +205,7 @@ docker run --rm --network <네트워크> -v "$PWD:/work" -w /work \
 | `ObservabilityTest` (5) | 선점·대기열 지표, health·prometheus 노출, 민감 엔드포인트 차단, JSON 로그 |
 | `SeatDuplicateRegistrationTest` (1) | 같은 좌석 두 번 등록 → 409 |
 | `ConcurrentSignUpTest` (1) | 같은 이메일 동시 가입 20건 → 201 1건, 409 19건 |
-| `FlywayMigrationTest` (4) | 빈 DB 마이그레이션 후 validate, 기존 DB의 빠진 제약 보정, 중복 좌석이 있으면 행을 남기고 중단 |
+| `FlywayMigrationTest` (6) | 빈 DB 마이그레이션 후 validate, 기존 DB의 빠진 제약 보정, 중복 좌석이 있으면 행을 남기고 중단 |
 | `TicketRushApplicationTests` (1) | 컨텍스트 로드 |
 
 ---

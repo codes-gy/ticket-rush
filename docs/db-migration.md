@@ -35,6 +35,17 @@ Hibernate(`ddl-auto: validate`)가 엔티티와 테이블이 맞는지 확인합
    select array_agg(id) from users group by email having count(*) > 1;
    ```
 
+   enum 열에 지금 쓰지 않는 값이 있는지도 봅니다. 있으면 V2가 `... is violated by some row` 오류로 멈춥니다.
+
+   ```sql
+   select 'users.role' as col, role as value, count(*) from users where role not in ('USER', 'ADMIN') group by role
+   union all select 'concerts.status', status, count(*) from concerts where status not in ('SCHEDULED', 'ON_SALE', 'SOLD_OUT', 'CLOSED') group by status
+   union all select 'seats.grade', grade, count(*) from seats where grade not in ('VIP', 'R', 'S', 'A') group by grade
+   union all select 'seats.status', status, count(*) from seats where status not in ('AVAILABLE', 'HELD', 'SOLD') group by status
+   union all select 'reservations.status', status, count(*) from reservations where status not in ('PENDING', 'CONFIRMED', 'CANCELLED') group by status
+   union all select 'payments.status', status, count(*) from payments where status not in ('PENDING', 'SUCCESS', 'FAILED') group by status;
+   ```
+
 4. 중복이 있으면 사람이 정리합니다. 마이그레이션은 행을 지우거나 고치지 않습니다. 중복 좌석은 어느 쪽에 예약과 결제가 붙었는지에 따라 답이 다르기 때문입니다.
    - 한쪽에만 예약이 있으면 예약이 없는 쪽을 지웁니다.
    - 양쪽에 확정 예약이 있으면 같은 자리가 두 번 팔린 것입니다. 환불이나 좌석 교체를 정한 뒤 한쪽 자리의 구역, 열, 번호를 실제 자리로 고칩니다.
