@@ -65,7 +65,7 @@ class Seat(
 
     /**
      * DB 조건부 UPDATE 전략(seat-hold.strategy=db)에서만 쓰는 선점 정보. Redis 전략에서는 선점 상태가
-     * Redis 키에만 있고 이 두 컬럼과 status는 결제 확정(SOLD) 전까지 AVAILABLE 그대로다.
+     * Redis 키에만 있고 아래 네 컬럼과 status는 결제 확정(SOLD) 전까지 AVAILABLE 그대로다.
      */
     @Column(name = "held_by_user_id")
     var heldByUserId: Long? = null
@@ -73,6 +73,16 @@ class Seat(
 
     @Column(name = "hold_expires_at")
     var holdExpiresAt: LocalDateTime? = null
+        protected set
+
+    /** 선점할 때마다 새로 만드는 값. 이 컬럼이 생기기 전의 선점은 null이다 (docs/adr/0014). */
+    @Column(name = "hold_id", length = 36)
+    var holdId: String? = null
+        protected set
+
+    /** 이 시각까지는 결제 승인이 진행 중이라 사용자가 선점을 풀 수 없다. */
+    @Column(name = "hold_confirming_until")
+    var holdConfirmingUntil: LocalDateTime? = null
         protected set
 }
 

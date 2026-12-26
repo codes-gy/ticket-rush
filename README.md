@@ -28,6 +28,7 @@
 | 같은 좌석을 두 번 등록하면 두 행이 생김 | `(concert_id, section, seat_row, number)` 유니크 제약 + 409 | [기록](./docs/troubleshooting/seat-duplicate-registration.md) |
 | 결제 없이 예약이 확정됨, 결제 재시도 시 중복 결제·중복 승인 위험 | 결제 요청(금액 = 좌석 가격 검증, `(user_id, Idempotency-Key)` 유니크) → 승인(`approval_started_at` 조건부 UPDATE로 PG 1회) → 확정, 실패·타임아웃 시 PG 취소 + 선점 해제 ([ADR 0008](./docs/adr/0008-payment-flow-fake-gateway-idempotency.md)) | 동시 요청 20건 → 결제 1건, 동시 승인 10건 → PG 호출 1번, PG 타임아웃 300ms → 1초 안에 실패·취소·해제 ([결제 상태 enum과 DB 제약](./docs/troubleshooting/payment-status-check-constraint.md)) |
 | 확정 직전 선점 만료 틈 (4차 리뷰) | 확인 + 연장을 한 번에(`claimForConfirm`) ([ADR 0007](./docs/adr/0007-seat-hold-redis-set-nx.md)) | [두 전략 모두 재현 테스트 실패 → 통과](./docs/troubleshooting/hold-expires-during-confirm.md) |
+| 같은 사용자의 옛 결제가 정리되면서 새로 잡은 선점까지 풀림, 승인 중 본인 해제, 확정 직후의 선점 | 선점마다 고유 값을 만들어 결제에 저장하고 승인과 해제 때 비교. 승인 중에는 해제 거절, 선점 직후 판매 여부 재확인 ([ADR 0014](./docs/adr/0014-hold-id-per-hold.md)) | 두 전략 모두 재현 테스트 실패 후 통과 (`RedisPaymentHoldTest`, `DbPaymentHoldTest`) |
 | 선점 충돌·대기열 길이·결제 실패 사유를 운영 중에 볼 수 없음 | Actuator + Micrometer Prometheus 지표, JSON 로그 ([ADR 0009](./docs/adr/0009-observability-actuator-prometheus-json-logs.md)) | `ObservabilityTest`로 지표 증가·노출과 JSON 출력 확인 |
 | `ddl-auto: update`가 유니크 제약을 조용히 건너뛰고 enum check 제약을 갱신하지 않음 | Flyway 기준 마이그레이션 + `ddl-auto: validate`, 기존 DB 보정은 중복이 있으면 지우지 않고 멈춤 ([ADR 0010](./docs/adr/0010-flyway-baseline-and-validate.md)) | `FlywayMigrationTest`로 빈 DB와 기존 DB 확인, [옮기는 절차](./docs/db-migration.md) |
 | 예약 취소와 환불: 동시 취소, PG 장애, 취소 순간의 새 구매가 겹침 | `CANCELLING`으로 먼저 바꾼 한 요청만 PG를 부르고(트랜잭션 밖), 환불이 끝난 뒤 좌석을 다시 판매 ([ADR 0011](./docs/adr/0011-reservation-cancel-refund-before-resale.md)) | 동시 취소 20건에 환불 1번, 취소 4건과 구매 8건을 겹쳐 5회 반복해도 환불 1번과 유효 예약 1건 |
@@ -109,7 +110,7 @@ src/main/kotlin/com/ticketrush/
 | GET | `/api/queue/{concertId}/rank` | 로그인 필요 |
 | DELETE | `/api/queue/{concertId}` | 로그인 필요 |
 | POST | `/api/seats/{seatId}/hold` | 로그인 + `X-Entry-Token` 헤더(대기열 입장 토큰) |
-| DELETE | `/api/seats/{seatId}/hold` | 로그인 (선점한 본인만) |
+| DELETE | `/api/seats/{seatId}/hold` | 로그인 (선점한 본인만). 결제 승인 중이면 409 |
 | POST | `/api/payments` (`{"seatId":1,"amount":150000,"method":"FAKE_APPROVE"}`) | 로그인 + `Idempotency-Key` 헤더 (선점한 본인만) |
 | POST | `/api/payments/{paymentId}/approve` | 로그인 (결제 요청한 본인만) |
 | GET | `/api/reservations?page=0&size=20` | 로그인 (내 예약, 최신순) |
@@ -139,9 +140,10 @@ src/main/kotlin/com/ticketrush/
 
 1. `POST /api/seats/{seatId}/hold` — 좌석이 SOLD면 409, 입장 토큰이 유효하지 않으면 403
 2. 설정한 전략으로 선점 시도. 같은 좌석 동시 요청 중 1건만 200(만료 시각 반환), 나머지는 409
-   - `redis`(기본): `SET seat:hold:{concertId}:{seatId} {userId} NX PX 300000`. 만료는 TTL, 해제는 compare-and-delete Lua
+   - `redis`(기본): `SET seat:hold:{concertId}:{seatId} {userId}:{holdId} NX PX 300000`. 만료는 TTL, 해제는 compare-and-delete Lua
    - `db`: `UPDATE seats SET status='HELD', ... WHERE id=? AND (status='AVAILABLE' OR 만료된 HELD)`, 1행이면 성공
    - 한 공연에서 선점 중인 좌석과 산 좌석을 합쳐 4석(`seat-hold.max-per-user`)을 넘으면 409입니다
+   - 선점한 뒤 판매 여부를 다시 읽어, 그 사이 팔렸으면 풀고 409를 돌려줍니다
 3. 결제로 넘어갑니다(아래 "결제 동작 방식"). 결제 없이 확정하던 `POST /api/reservations`는 4차에서 지웠습니다.
 4. 좌석 조회(`GET /api/concerts/{id}/seats`)는 전략이 판단한 유효 선점을 `HELD`로 보여줍니다
 
@@ -149,9 +151,10 @@ src/main/kotlin/com/ticketrush/
 
 1. `POST /api/payments` + `Idempotency-Key` — 선점자 확인(403), `amount`가 좌석 가격과 다르면 400, 예약(PENDING) + 결제(PENDING) 생성.
    같은 키로 다시 오면 같은 결제를, 내용이 다르면 409를 돌려줍니다.
-2. `POST /api/payments/{id}/approve` — 승인 시작 표시를 조건부 UPDATE로 잡은 요청만 진행(동시 요청은 409 또는 이전 결과). 선점 확인 + 30초 연장 → 금액 재확인 → 가짜 PG 승인(타임아웃 5초)
+2. `POST /api/payments/{id}/approve`: 승인 시작 표시를 조건부 UPDATE로 잡은 요청만 진행(동시 요청은 409 또는 이전 결과). 결제를 만든 선점인지 확인하며 30초 연장, 금액 재확인, 가짜 PG 승인(타임아웃 5초) 순서입니다
    - 승인: 좌석 `SOLD` + 예약 `CONFIRMED`(`active_seat_id` 유니크) + 결제 `SUCCESS`를 한 트랜잭션으로, 커밋 후 선점 해제
    - 거절·타임아웃·오류: 결제 `FAILED`(사유 코드) + 예약 `CANCELLED` + 선점 해제. 타임아웃·오류면 PG 취소를 먼저 보냅니다
+   - 승인을 처리하는 동안 `DELETE /api/seats/{seatId}/hold`는 409입니다
 3. 가짜 PG는 `method`로 결과를 정합니다: `FAKE_APPROVE`(승인), `FAKE_DECLINE`(거절), `FAKE_TIMEOUT`(늦은 응답). 실제 PG는 호출하지 않습니다.
 4. 승인 요청 없이 10분(`payment.request-ttl`)이 지난 결제는 정리 작업이 `EXPIRED`로 실패 처리합니다.
 
@@ -227,6 +230,7 @@ docker run --rm --network <네트워크> -v "$PWD:/work" -w /work \
 | `QueueServiceTest` (10) | 대기열 등록·입장·이탈 Lua 원자성, 동시 등록/입장, 오픈 시각 확인, 다중 인스턴스 게이트 |
 | `RedisSeatHoldTest` / `DbSeatHoldTest` (13 + 12) | 같은 좌석 동시 1,000건 중 성공 1, 입장 토큰 검증, 만료, 본인 해제, 선점자만 확정, 유니크 안전망, 확정 도중 선점 만료 방지, 1인당 좌석 수 제한(동시 요청, 해제, 만료, 확정, 취소) |
 | `PaymentFlowTest` (12) | 결제 성공 흐름, 금액 검증, 비선점자 403, 멱등성 키(재요청·동시 20건), 동시 승인 10건 → PG 1회, 거절·타임아웃 시 선점 해제·PG 취소, 선점 만료, 정리 작업 |
+| `RedisPaymentHoldTest` / `DbPaymentHoldTest` (7 + 7) | 옛 결제 정리와 새 선점, 승인 중 해제 거절, 승인과 해제와 다른 사용자의 선점 경합, 확정 직후의 선점, 고유 값이 없는 배포 전 결제와 선점 |
 | `ReservationCancelTest` (9) | 취소와 재판매, 동시 취소, 취소와 새 구매 경합, PG 실패와 지연 뒤 재시도, 권한, 목록과 상세 |
 | `RedisSeatStreamTest` / `DbSeatStreamTest` (6 + 6) | 구독 직후 전체 상태, 선점과 해제와 만료와 판매와 취소 알림, 서버 두 대 사이 전달, 놓친 알림 보정, DB 커넥션을 붙잡지 않음, 없는 공연 404 |
 | `SeatStreamHubTest` (1) | 읽기 오류가 나도 주기 작업이 계속됨 |
@@ -234,7 +238,7 @@ docker run --rm --network <네트워크> -v "$PWD:/work" -w /work \
 | `ObservabilityTest` (5) | 선점·대기열 지표, health·prometheus 노출, 민감 엔드포인트 차단, JSON 로그 |
 | `SeatDuplicateRegistrationTest` (1) | 같은 좌석 두 번 등록 → 409 |
 | `ConcurrentSignUpTest` (1) | 같은 이메일 동시 가입 20건 → 201 1건, 409 19건 |
-| `FlywayMigrationTest` (6) | 빈 DB 마이그레이션 후 validate, 기존 DB의 빠진 제약 보정, 중복 좌석이 있으면 행을 남기고 중단 |
+| `FlywayMigrationTest` (7) | 빈 DB 마이그레이션 후 validate, 기존 DB의 빠진 제약 보정, 중복 좌석이 있으면 행을 남기고 중단, 진행 중인 선점과 결제가 있는 DB에 V5 적용 |
 | `TicketRushApplicationTests` (1) | 컨텍스트 로드 |
 
 ---
@@ -247,10 +251,10 @@ docker run --rm --network <네트워크> -v "$PWD:/work" -w /work \
 - 예약 취소는 전액 환불만 합니다. 취소 수수료와 기한이 없고, 환불 재시도에 횟수 상한이나 알림이 없습니다. PG 장애가 길면 그동안 좌석이 팔리지 않습니다.
 - SSE 동시 접속 수에 제한이 없고, 접속자가 많을 때의 처리량은 재지 않았습니다.
 - 관리자 통계는 아직 없습니다.
-- Redis 전략에서도 선점 요청마다 좌석→콘서트 확인용 DB 조회가 1번 있습니다. 부하 테스트에서 이 조회가 DB 트랜잭션 대부분을 차지했습니다 ([부하 테스트](./docs/load-test.md)).
+- Redis 전략에서도 선점 요청마다 좌석과 콘서트 확인용 DB 조회가 1번 있고, 성공하면 판매 여부를 다시 읽느라 1번 더 읽습니다. 부하 테스트에서 이 조회가 DB 트랜잭션 대부분을 차지했습니다 ([부하 테스트](./docs/load-test.md)).
 - Redis 전략은 선점 상태가 Redis에만 있어, Redis 장애(재시작·failover로 키 유실) 시 진행 중인 선점이 사라질 수 있습니다. 이 경우에도 확정 단계의 `SOLD` 조건부 UPDATE와 `active_seat_id` 유니크 때문에 이중 판매는 나지 않지만, 선점했던 사용자가 좌석을 잃을 수 있습니다.
 - DB 전략의 만료 판단은 애플리케이션 시각을 씁니다. 인스턴스 사이 시계 오차만큼 만료 시점이 흔들릴 수 있습니다.
-- 부하 테스트 수치는 1인당 좌석 수 제한과 SSE 알림을 넣기 전 값입니다. 선점 경로에 조회와 알림이 늘었으므로 다시 재야 합니다.
+- 부하 테스트 수치는 1인당 좌석 수 제한, SSE 알림, 선점 뒤 판매 여부 재확인을 넣기 전 값입니다. 선점 경로에 조회와 알림이 늘었으므로 다시 재야 합니다.
 - 부하 테스트는 한 PC의 Docker Desktop에서 앱·DB·Redis·k6를 함께 돌린 결과입니다. 운영 환경 수치가 아닙니다.
 - 다중 인스턴스 입장 게이트는 같은 JVM 안의 서비스 두 개로만 검증했습니다. 실제 여러 대 배포에서는 미측정입니다.
 - `DataIntegrityViolationException`을 모두 409로 바꿉니다. 제약별 메시지 분리는 하지 않았습니다.

@@ -138,6 +138,24 @@ class FlywayMigrationTest {
             .hasMessageContaining("reservations (active_seat_id)")
     }
 
+    @Test
+    fun `선점과 진행 중인 결제가 있는 데이터베이스에 V5를 적용해도 기존 행은 고유 값 없이 그대로 남는다`() {
+        flyway(target = "4").migrate()
+        insertSeat(number = 1)
+        insertUser("a@example.com")
+        insertReservation(activeSeatId = null)
+        jdbc.update("update seats set status = 'HELD', held_by_user_id = 1, hold_expires_at = now() + interval '5 minutes'")
+        jdbc.update(
+            "insert into payments (amount, idempotency_key, method, seat_id, status, user_id, reservation_id) " +
+                "select 1000, 'k', 'FAKE_APPROVE', 1, 'PENDING', user_id, id from reservations",
+        )
+
+        flyway().migrate()
+
+        assertThat(jdbc.queryForObject("select count(*) from seats where status = 'HELD' and held_by_user_id = 1 and hold_id is null", Long::class.java)).isEqualTo(1)
+        assertThat(jdbc.queryForObject("select count(*) from payments where status = 'PENDING' and hold_id is null", Long::class.java)).isEqualTo(1)
+    }
+
     private fun uniqueConstraints(): List<String> = jdbc.queryForList(
         "select conrelid::regclass || ' ' || conname from pg_constraint " +
             "where contype = 'u' and connamespace = 'public'::regnamespace and conrelid::regclass::text <> 'flyway_schema_history'",

@@ -41,7 +41,8 @@ class ReservationService(
 ) {
     fun confirm(userId: Long, seatId: Long): ReservationResponse {
         val target = seatHoldService.findTarget(seatId)
-        if (!seatHoldService.claimForConfirm(target, userId)) {
+        val hold = seatHoldService.currentHold(target)
+        if (hold?.userId != userId || !seatHoldService.claimForConfirm(target, hold)) {
             throw ForbiddenException("좌석을 선점한 사용자만 결제 단계로 진행할 수 있습니다. (seatId=$seatId)")
         }
 
@@ -58,7 +59,7 @@ class ReservationService(
             )
         }!!
 
-        seatHoldService.releaseAfterPayment(target, userId)
+        seatHoldService.releaseAfterPayment(target, hold)
         return ReservationResponse(id = requireNotNull(reservation.id), seatId = seatId, userId = userId, status = reservation.status)
     }
 

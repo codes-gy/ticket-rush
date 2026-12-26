@@ -56,6 +56,10 @@ class Payment(
     /** 클라이언트가 보낸 Idempotency-Key 헤더. 같은 사용자 안에서 유일하다. */
     @Column(name = "idempotency_key", nullable = false, length = 100)
     val idempotencyKey: String,
+
+    /** 이 결제를 만든 선점의 고유 값. 승인과 해제는 이 선점에만 한다. 이 컬럼이 생기기 전의 결제는 null이다 (docs/adr/0014). */
+    @Column(name = "hold_id", length = 36)
+    val holdId: String?,
 ) : BaseTimeEntity() {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
