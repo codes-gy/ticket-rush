@@ -8,6 +8,7 @@ import com.ticketrush.concert.infrastructure.ConcertRepository
 import com.ticketrush.payment.application.gateway.PaymentApproveRequest
 import com.ticketrush.payment.application.gateway.PaymentGateway
 import com.ticketrush.payment.application.gateway.PaymentGatewayResult
+import com.ticketrush.payment.application.gateway.PaymentGatewayStatus
 import com.ticketrush.payment.domain.Payment
 import com.ticketrush.payment.domain.PaymentStatus
 import com.ticketrush.payment.infrastructure.PaymentRepository
@@ -31,6 +32,7 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.support.TransactionTemplate
 import java.math.BigDecimal
 import java.time.LocalDateTime
+import java.time.temporal.ChronoUnit
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -47,7 +49,9 @@ import java.util.concurrent.TimeoutException
  *    - 이 결제를 만든 선점이 그대로인지 확인 + 연장(claimForConfirm). 아니면 PG를 부르지 않고 실패. 승인 중에는 사용자가 선점을 풀 수 없다
  *    - 금액 재확인 후 PG 승인 호출 (타임아웃 payment.gateway-timeout)
  *    - 승인: 한 트랜잭션에서 좌석 SOLD + 예약 CONFIRMED(active_seat_id) + 결제 SUCCESS, 커밋 후 선점 해제
- *    - 거절·타임아웃·오류·확정 실패: 결제 FAILED + 예약 CANCELLED + 선점 해제. 승인됐을 수 있는 경우(타임아웃, 승인 후 확정 실패)는 PG 취소
+ *    - 거절, 타임아웃, 오류, 확정 실패: 결제 FAILED + 예약 CANCELLED + 선점 해제
+ *    - 그중 PG에 승인이 남았을 수 있는 경우(타임아웃, 오류, 승인 후 확정 실패)는 확인 대상으로 표시하고 PG 취소를 보낸다.
+ *      취소가 승인보다 먼저 도착할 수 있어 [PaymentGatewayCheckService]가 PG에 남은 승인이 없을 때까지 확인한다 (docs/adr/0015)
  */
 @Service
 class PaymentService(
@@ -167,6 +171,8 @@ class PaymentService(
                 }
                 try {
                     transactionTemplate.execute {
+                        // 응답이 너무 늦어 정리 작업이 먼저 실패로 끝냈으면 확정하지 않는다.
+                        if (paymentRepository.findForUpdate(paymentId).status != PaymentStatus.PENDING) throw ConflictException("이미 끝난 결제입니다.")
                         if (seatRepository.markSold(payment.seatId) != 1) throw ConflictException("이미 판매된 좌석입니다.")
                         val p = paymentRepository.findById(paymentId).get()
                         p.reservation.status = ReservationStatus.CONFIRMED
@@ -192,13 +198,19 @@ class PaymentService(
     }
 
     /**
-     * 승인된 결제를 PG에서 취소한다. 트랜잭션 밖에서 부르고, 실패나 타임아웃이면 예외를 던진다. 우리 쪽 상태는 바꾸지 않는다.
-     * 언제 부르고 결과를 어떻게 남길지는 예약 취소(ReservationCancelService)가 정한다.
+     * 결제를 PG에서 취소한다. 트랜잭션 밖에서 부르고, 실패나 타임아웃이면 예외를 던진다. 우리 쪽 상태는 바꾸지 않는다.
+     * 언제 부르고 결과를 어떻게 남길지는 부르는 쪽(예약 취소 ReservationCancelService, 결과를 모르는 결제 확인 PaymentGatewayCheckService)이 정한다.
      */
-    fun refund(payment: Payment) {
-        val future = CompletableFuture.runAsync({ gateway.cancel(gatewayKey(payment), "USER_CANCEL") }, gatewayExecutor)
-        future.get(properties.gatewayTimeout.toMillis(), TimeUnit.MILLISECONDS)
+    fun refund(payment: Payment, reason: String = "USER_CANCEL") {
+        callGateway { gateway.cancel(gatewayKey(payment), reason) }
     }
+
+    /** 결제가 PG에 어떤 상태로 남아 있는지 조회한다. [refund]와 같이 트랜잭션 밖에서 부르고, 실패나 타임아웃이면 예외를 던진다. */
+    fun lookup(payment: Payment): PaymentGatewayStatus = callGateway { gateway.lookup(gatewayKey(payment)) }
+
+    /** PG를 부르고 payment.gateway-timeout까지만 기다린다. */
+    private fun <T> callGateway(call: () -> T): T =
+        CompletableFuture.supplyAsync(call, gatewayExecutor).get(properties.gatewayTimeout.toMillis(), TimeUnit.MILLISECONDS)
 
     /**
      * 오래된 결제를 실패로 정리한다.
@@ -221,21 +233,31 @@ class PaymentService(
         }
     }
 
+    /**
+     * 결제를 실패로 끝낸다. [cancelAtGateway]는 PG에 승인이 남았을 수 있다는 뜻이다.
+     * 실패와 확인 대상 표시를 먼저 저장하고 좌석을 푼 뒤에 PG 취소를 보낸다. 취소가 실패하거나 그 전에 서버가 죽어도 확인 작업이 이어간다.
+     */
     private fun fail(payment: Payment, reason: String, cancelAtGateway: Boolean): PaymentResponse {
         val paymentId = payment.id!!
-        if (cancelAtGateway) {
-            runCatching { gateway.cancel(gatewayKey(payment), reason) }.onFailure {
-                // 취소 실패는 PG와 우리 상태가 어긋날 수 있는 경우라 경고로 남긴다 (수동 대사 대상).
-                log.warn("PG 취소 실패", kv("event", "payment_cancel_failed"), kv("paymentId", paymentId), it)
-            }
-        }
-        transactionTemplate.execute {
-            val p = paymentRepository.findById(paymentId).get()
+        // 첫 취소는 이 요청이 보낸다. 그동안 확인 작업이 같은 결제를 잡지 않도록 다음 확인을 refund-lease만큼 미룬다.
+        // PostgreSQL timestamp는 마이크로초까지라, 나중에 같은 값으로 비교하려고 미리 자른다.
+        val now = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS)
+        val leaseUntil = now.plus(properties.refundLease)
+        val failed = transactionTemplate.execute {
+            val p = paymentRepository.findForUpdate(paymentId)
+            if (p.status != PaymentStatus.PENDING) return@execute false
             p.status = PaymentStatus.FAILED
             p.failureReason = reason.take(MAX_REASON_LENGTH)
             p.reservation.status = ReservationStatus.CANCELLED
             p.reservation.activeSeatId = null
-        }
+            if (cancelAtGateway) {
+                p.gatewayUnknownAt = now
+                p.gatewayNextCheckAt = leaseUntil
+            }
+            true
+        }!!
+        if (!failed) return load(paymentId) // 승인 요청과 정리 작업 중 다른 쪽이 먼저 끝냈다
+
         seatHoldService.releaseAfterPayment(seatHoldService.findTarget(payment.seatId), holdOf(payment))
         resultCounter(reason.substringBefore(':').lowercase()).increment()
         log.info(
@@ -243,6 +265,14 @@ class PaymentService(
             kv("event", "payment_failed"), kv("paymentId", paymentId), kv("userId", payment.userId),
             kv("seatId", payment.seatId), kv("reason", reason),
         )
+        if (cancelAtGateway) {
+            runCatching { refund(payment, reason) }.onFailure {
+                log.warn("PG 취소 실패, 확인 작업이 이어감", kv("event", "payment_cancel_failed"), kv("paymentId", paymentId), it)
+            }
+            transactionTemplate.execute {
+                paymentRepository.finishGatewayCheck(paymentId, leaseUntil, LocalDateTime.now().plus(properties.unknownCheckInterval))
+            }
+        }
         return load(paymentId)
     }
 
@@ -264,6 +294,7 @@ class PaymentService(
             reservationStatus = p.reservation.status,
             failureReason = p.failureReason,
             pgTransactionId = p.pgTransactionId,
+            cancelPending = p.gatewayNextCheckAt != null,
         )
     }!!
 

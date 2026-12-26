@@ -29,6 +29,7 @@
 | 결제 없이 예약이 확정됨, 결제 재시도 시 중복 결제·중복 승인 위험 | 결제 요청(금액 = 좌석 가격 검증, `(user_id, Idempotency-Key)` 유니크) → 승인(`approval_started_at` 조건부 UPDATE로 PG 1회) → 확정, 실패·타임아웃 시 PG 취소 + 선점 해제 ([ADR 0008](./docs/adr/0008-payment-flow-fake-gateway-idempotency.md)) | 동시 요청 20건 → 결제 1건, 동시 승인 10건 → PG 호출 1번, PG 타임아웃 300ms → 1초 안에 실패·취소·해제 ([결제 상태 enum과 DB 제약](./docs/troubleshooting/payment-status-check-constraint.md)) |
 | 확정 직전 선점 만료 틈 (4차 리뷰) | 확인 + 연장을 한 번에(`claimForConfirm`) ([ADR 0007](./docs/adr/0007-seat-hold-redis-set-nx.md)) | [두 전략 모두 재현 테스트 실패 → 통과](./docs/troubleshooting/hold-expires-during-confirm.md) |
 | 같은 사용자의 옛 결제가 정리되면서 새로 잡은 선점까지 풀림, 승인 중 본인 해제, 확정 직후의 선점 | 선점마다 고유 값을 만들어 결제에 저장하고 승인과 해제 때 비교. 승인 중에는 해제 거절, 선점 직후 판매 여부 재확인 ([ADR 0014](./docs/adr/0014-hold-id-per-hold.md)) | 두 전략 모두 재현 테스트 실패 후 통과 (`RedisPaymentHoldTest`, `DbPaymentHoldTest`) |
+| 타임아웃 뒤에 보낸 취소보다 PG 승인이 늦게 끝나면 우리는 실패, PG는 승인으로 남음 | 결과를 모르는 결제를 표시하고 PG를 조회해, 승인이 남아 있으면 취소하고 10분 뒤에도 없을 때 끝냄 ([ADR 0015](./docs/adr/0015-check-unknown-payment-result.md)) | 취소 뒤 늦은 승인을 가짜 PG로 재현, 확인 작업 10개를 동시에 돌려도 조회와 취소 1번 (`PaymentGatewayCheckTest`) |
 | 선점 충돌·대기열 길이·결제 실패 사유를 운영 중에 볼 수 없음 | Actuator + Micrometer Prometheus 지표, JSON 로그 ([ADR 0009](./docs/adr/0009-observability-actuator-prometheus-json-logs.md)) | `ObservabilityTest`로 지표 증가·노출과 JSON 출력 확인 |
 | `ddl-auto: update`가 유니크 제약을 조용히 건너뛰고 enum check 제약을 갱신하지 않음 | Flyway 기준 마이그레이션 + `ddl-auto: validate`, 기존 DB 보정은 중복이 있으면 지우지 않고 멈춤 ([ADR 0010](./docs/adr/0010-flyway-baseline-and-validate.md)) | `FlywayMigrationTest`로 빈 DB와 기존 DB 확인, [옮기는 절차](./docs/db-migration.md) |
 | 예약 취소와 환불: 동시 취소, PG 장애, 취소 순간의 새 구매가 겹침 | `CANCELLING`으로 먼저 바꾼 한 요청만 PG를 부르고(트랜잭션 밖), 환불이 끝난 뒤 좌석을 다시 판매 ([ADR 0011](./docs/adr/0011-reservation-cancel-refund-before-resale.md)) | 동시 취소 20건에 환불 1번, 취소 4건과 구매 8건을 겹쳐 5회 반복해도 환불 1번과 유효 예약 1건 |
@@ -153,7 +154,8 @@ src/main/kotlin/com/ticketrush/
    같은 키로 다시 오면 같은 결제를, 내용이 다르면 409를 돌려줍니다.
 2. `POST /api/payments/{id}/approve`: 승인 시작 표시를 조건부 UPDATE로 잡은 요청만 진행(동시 요청은 409 또는 이전 결과). 결제를 만든 선점인지 확인하며 30초 연장, 금액 재확인, 가짜 PG 승인(타임아웃 5초) 순서입니다
    - 승인: 좌석 `SOLD` + 예약 `CONFIRMED`(`active_seat_id` 유니크) + 결제 `SUCCESS`를 한 트랜잭션으로, 커밋 후 선점 해제
-   - 거절·타임아웃·오류: 결제 `FAILED`(사유 코드) + 예약 `CANCELLED` + 선점 해제. 타임아웃·오류면 PG 취소를 먼저 보냅니다
+   - 거절, 타임아웃, 오류: 결제 `FAILED`(사유 코드) + 예약 `CANCELLED` + 선점 해제. 타임아웃과 오류는 이어서 PG 취소를 보내고(최대 5초), 응답의 `cancelPending`이 `true`입니다
+   - `cancelPending`인 결제는 1분마다 PG에 조회합니다. 승인이 남아 있으면 취소하고, 10분(`payment.unknown-watch`)이 지난 뒤에도 승인이 없으면 `false`가 됩니다. 승인을 다시 호출하면 PG를 부르지 않고 현재 값을 돌려줍니다
    - 승인을 처리하는 동안 `DELETE /api/seats/{seatId}/hold`는 409입니다
 3. 가짜 PG는 `method`로 결과를 정합니다: `FAKE_APPROVE`(승인), `FAKE_DECLINE`(거절), `FAKE_TIMEOUT`(늦은 응답). 실제 PG는 호출하지 않습니다.
 4. 승인 요청 없이 10분(`payment.request-ttl`)이 지난 결제는 정리 작업이 `EXPIRED`로 실패 처리합니다.
@@ -231,6 +233,8 @@ docker run --rm --network <네트워크> -v "$PWD:/work" -w /work \
 | `RedisSeatHoldTest` / `DbSeatHoldTest` (13 + 12) | 같은 좌석 동시 1,000건 중 성공 1, 입장 토큰 검증, 만료, 본인 해제, 선점자만 확정, 유니크 안전망, 확정 도중 선점 만료 방지, 1인당 좌석 수 제한(동시 요청, 해제, 만료, 확정, 취소) |
 | `PaymentFlowTest` (12) | 결제 성공 흐름, 금액 검증, 비선점자 403, 멱등성 키(재요청·동시 20건), 동시 승인 10건 → PG 1회, 거절·타임아웃 시 선점 해제·PG 취소, 선점 만료, 정리 작업 |
 | `RedisPaymentHoldTest` / `DbPaymentHoldTest` (7 + 7) | 옛 결제 정리와 새 선점, 승인 중 해제 거절, 승인과 해제와 다른 사용자의 선점 경합, 확정 직후의 선점, 고유 값이 없는 배포 전 결제와 선점 |
+| `PaymentGatewayCheckTest` (10) | 취소 뒤 늦은 승인 취소, 거래 없음 확인, 동시 확인 10건에 조회와 취소 1번, 확인이나 승인 도중 서버 종료, PG 장애 재시도와 지표, 취소 무응답 시 시간 제한 |
+| `FakePaymentGatewayTest` (2) | 승인, 거절, 취소, 기록 없음 조회, 승인보다 먼저 온 취소 |
 | `ReservationCancelTest` (9) | 취소와 재판매, 동시 취소, 취소와 새 구매 경합, PG 실패와 지연 뒤 재시도, 권한, 목록과 상세 |
 | `RedisSeatStreamTest` / `DbSeatStreamTest` (6 + 6) | 구독 직후 전체 상태, 선점과 해제와 만료와 판매와 취소 알림, 서버 두 대 사이 전달, 놓친 알림 보정, DB 커넥션을 붙잡지 않음, 없는 공연 404 |
 | `SeatStreamHubTest` (1) | 읽기 오류가 나도 주기 작업이 계속됨 |
@@ -245,8 +249,10 @@ docker run --rm --network <네트워크> -v "$PWD:/work" -w /work \
 
 ## 알려진 한계와 다음 계획
 
-- **결제는 가짜 PG입니다.** 실제 PG 연동, 웹훅, 부분 취소는 없습니다. 승인 타임아웃 등을 되돌리는 PG 취소가 실패하면 경고 로그만 남습니다(예약 취소의 환불은 재시도합니다). 가짜 PG의 멱등 기록은 메모리에 있습니다.
-- 승인 도중 서버가 죽은 결제는 10분 동안 "처리 중"(409)으로 남았다가 정리 작업이 PG 취소 후 실패 처리합니다.
+- **결제는 가짜 PG입니다.** 실제 PG 연동, 웹훅, 부분 취소는 없습니다. 가짜 PG의 거래 기록은 메모리에 있어 재시작하면 사라지고, 서버가 여러 대면 다른 서버의 거래를 조회할 수 없습니다.
+- 결과를 모르는 결제는 10분 동안 지켜봅니다. PG가 그보다 늦게 승인하면 놓칩니다. 실제 PG를 붙일 때 그 PG의 최대 처리 시간에 맞춰야 합니다. 취소를 확인하는 동안 사용자에게는 결제가 잠시 승인된 것으로 보일 수 있고, 끝났다는 알림은 보내지 않습니다.
+- 확인이 계속 실패하는 결제는 지표(`ticketrush_payment_unsettled`)와 오류 로그로 보이지만 알림 규칙은 없습니다.
+- 승인 도중 서버가 죽은 결제는 10분 동안 "처리 중"(409)으로 남았다가 정리 작업이 실패 처리하고 PG 상태를 확인합니다.
 - 관측성은 지표·JSON 로그까지입니다. 대시보드·알림 규칙·분산 추적은 없습니다.
 - 예약 취소는 전액 환불만 합니다. 취소 수수료와 기한이 없고, 환불 재시도에 횟수 상한이나 알림이 없습니다. PG 장애가 길면 그동안 좌석이 팔리지 않습니다.
 - SSE 동시 접속 수에 제한이 없고, 접속자가 많을 때의 처리량은 재지 않았습니다.

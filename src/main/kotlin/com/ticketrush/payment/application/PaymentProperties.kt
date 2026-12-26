@@ -18,8 +18,18 @@ class PaymentProperties {
 
     /**
      * 환불(PG 취소)을 시작하고 이 시간이 지나도 끝나지 않으면 끊긴 것으로 보고 다시 시도한다. gateway-timeout보다 길어야 한다.
+     * 결과를 모르는 결제의 확인(조회 뒤 취소)도 이 시간을 쓰므로 gateway-timeout의 두 배보다 길어야 한다.
      */
     var refundLease: Duration = Duration.ofMinutes(1)
+
+    /**
+     * 결과를 모르게 된 뒤 이 시간이 지나고도 PG에 승인이 없으면(취소됨, 거래 없음) 확인을 끝낸다.
+     * PG가 늦은 승인을 처리할 수 있는 최대 시간보다 길어야 한다.
+     */
+    var unknownWatch: Duration = Duration.ofMinutes(10)
+
+    /** 결과를 모르는 결제 하나를 다시 확인하기까지의 간격. */
+    var unknownCheckInterval: Duration = Duration.ofMinutes(1)
 
     val fake = Fake()
 

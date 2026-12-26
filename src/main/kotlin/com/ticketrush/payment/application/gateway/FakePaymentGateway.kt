@@ -12,8 +12,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * 가짜 PG. 실제 PG를 호출하지 않고, 결제 수단 값으로 결과를 정한다.
  * - [METHOD_APPROVE]: 승인
  * - [METHOD_DECLINE]: 거절 (카드 한도 초과)
- * - [METHOD_TIMEOUT]: `payment.fake.timeout-delay`만큼 기다린 뒤 승인 — 호출하는 쪽 타임아웃보다 길게 잡아 "PG는 늦게 승인했는데
- *   우리는 타임아웃으로 실패 처리한" 상황을 재현한다. 그래서 타임아웃 뒤에는 반드시 [cancel]을 불러야 한다.
+ * - [METHOD_TIMEOUT]: `payment.fake.timeout-delay`만큼 기다린 뒤 승인. 호출하는 쪽 타임아웃보다 길게 잡으면 타임아웃 뒤에 보낸
+ *   [cancel]이 먼저 도착하고(취소할 승인이 없어 아무 일도 하지 않는다) 승인은 그 뒤에 남는 "취소 뒤 늦은 승인"이 된다.
  *
  * 실제 PG처럼 idempotencyKey가 같으면 승인을 다시 하지 않고 처음 결과를 돌려준다. 호출 횟수는 테스트 확인용으로 센다.
  */
@@ -24,6 +24,7 @@ class FakePaymentGateway(
 ) : PaymentGateway {
     private val log = LoggerFactory.getLogger(javaClass)
     private val results = ConcurrentHashMap<String, PaymentGatewayResult>()
+    private val cancelled = ConcurrentHashMap.newKeySet<String>()
     private val approveCalls = ConcurrentHashMap<Long, AtomicInteger>()
     private val cancelCalls = ConcurrentHashMap<Long, AtomicInteger>()
     private val keyToPayment = ConcurrentHashMap<String, Long>()
@@ -44,8 +45,15 @@ class FakePaymentGateway(
 
     override fun cancel(idempotencyKey: String, reason: String) {
         keyToPayment[idempotencyKey]?.let { cancelCalls.computeIfAbsent(it) { AtomicInteger() }.incrementAndGet() }
-        results.remove(idempotencyKey)
+        if (results[idempotencyKey] is PaymentGatewayResult.Approved) cancelled.add(idempotencyKey)
         log.info("가짜 PG 결제 취소 key={} reason={}", idempotencyKey, reason)
+    }
+
+    override fun lookup(idempotencyKey: String): PaymentGatewayStatus = when (results[idempotencyKey]) {
+        null -> PaymentGatewayStatus.NOT_FOUND
+        is PaymentGatewayResult.Declined -> PaymentGatewayStatus.DECLINED
+        is PaymentGatewayResult.Approved ->
+            if (idempotencyKey in cancelled) PaymentGatewayStatus.CANCELLED else PaymentGatewayStatus.APPROVED
     }
 
     fun approveCalls(paymentId: Long): Int = approveCalls[paymentId]?.get() ?: 0

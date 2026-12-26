@@ -20,7 +20,7 @@
     예약(PENDING, `active_seat_id` 비움) + 결제(PENDING) 생성.
   - `POST /api/payments/{id}/approve`: PG 승인 → 성공하면 좌석 `SOLD` + 예약 `CONFIRMED`(`active_seat_id` 채움) + 결제 `SUCCESS`를 한 트랜잭션으로 처리하고, 커밋 후 선점을 해제.
   - 결제 없이 확정하던 `POST /api/reservations`는 지웠습니다.
-- **PG 경계**: `PaymentGateway` 인터페이스(`supports`, `approve`, `cancel`). 구현은 `FakePaymentGateway` 하나(`payment.gateway=fake`)이고,
+- **PG 경계**: `PaymentGateway` 인터페이스(`supports`, `approve`, `cancel`, [ADR 0015](./0015-check-unknown-payment-result.md)에서 추가한 `lookup`). 구현은 `FakePaymentGateway` 하나(`payment.gateway=fake`)이고,
   결제 수단 값으로 승인(`FAKE_APPROVE`)·거절(`FAKE_DECLINE`)·지연 응답(`FAKE_TIMEOUT`)을 흉내 냅니다. 외부 네트워크 호출은 없습니다.
 - **멱등성 (세 겹)**
   1. 결제 요청: `payments (user_id, idempotency_key)` 유니크. 같은 키로 다시 오면 기존 결제를 돌려주고, 내용(좌석·금액·수단)이 다르면 409.
@@ -33,8 +33,10 @@
 - **선점 보장**: 승인 직전에 `claimForConfirm`(4차 리뷰에서 추가, [ADR 0007](./0007-seat-hold-redis-set-nx.md))으로 선점 확인 + `seat-hold.confirm-window`(30초) 연장을 한 번에 합니다.
   결제를 만든 선점과 지금 선점이 같은지 비교하고, 승인 중에는 사용자의 해제를 막습니다([ADR 0014](./0014-hold-id-per-hold.md)).
   선점이 없으면 PG를 부르지 않고 `HOLD_EXPIRED`로 실패합니다. PG 타임아웃(`payment.gateway-timeout`, 5초)은 confirm-window보다 짧게 둡니다.
-- **실패·타임아웃 보상**: 결제 `FAILED` + 사유 코드, 예약 `CANCELLED`, 선점 해제. "PG는 승인했을 수도 있는" 경우(타임아웃, 오류, 승인 금액 불일치, 승인 후 좌석 확정 실패)는 PG `cancel`을 먼저 부릅니다.
-  PG 호출은 가상 스레드에서 돌리고 `Future.get(timeout)`으로 기다려, PG가 늦어도 요청 스레드는 타임아웃 시간만큼만 묶입니다.
+- **실패와 타임아웃 보상**: 결제 `FAILED` + 사유 코드, 예약 `CANCELLED`, 선점 해제. "PG는 승인했을 수도 있는" 경우(타임아웃, 오류, 승인 금액 불일치, 승인 후 좌석 확정 실패)는 실패를 저장하고 좌석을 푼 뒤 PG `cancel`을 부르고,
+  PG에 승인이 남지 않았는지 주기적으로 확인합니다([ADR 0015](./0015-check-unknown-payment-result.md)). 처음에는 `cancel`을 먼저, 시간 제한 없이, 한 번만 불렀습니다.
+  PG 호출은 가상 스레드에서 돌리고 `Future.get(timeout)`으로 기다려, PG가 늦어도 요청 스레드는 승인에 최대 5초, 뒤따르는 취소에 최대 5초만 묶입니다.
+  타임아웃은 기다리기를 그만두는 것이고, PG 호출을 하던 가상 스레드는 응답이 올 때까지 계속 돕니다. 그래서 PG 승인이 우리 취소보다 늦게 끝날 수 있습니다.
 - **버려진 결제 요청**: 예약은 확정 때만 `active_seat_id`를 채워서 PENDING 결제가 좌석을 막지 않습니다. `payment.request-ttl`(10분)이 지난 PENDING은 주기 작업이 `EXPIRED`로 정리합니다.
   승인을 시작했는데 request-ttl이 지나도록 끝나지 않은 결제(승인 도중 서버 종료 등)는 PG 취소 후 `APPROVAL_STUCK`으로 정리합니다.
 
@@ -48,7 +50,7 @@
 | 한 번에 결제+확정하는 API 하나 | 클라이언트가 단순 | 재시도 시 "이미 승인됐는지" 알 기준(결제 ID)이 없어 멱등성 키 의존이 커짐. 실제 PG 연동 때 다시 나눠야 함 | 나중에 갈아 끼우기 어려움 |
 | 멱등성 키를 Redis `SET NX`로 저장 | 빠름 | 결제 레코드(DB)와 키(Redis)가 따로 있어 둘 사이 실패 시 어긋남. TTL 이후 재시도 구분 불가 | 결제는 DB가 원장이라 같은 곳에서 보장 |
 | `@Transactional` 안에서 PG 호출 | 코드 단순 | PG 응답을 기다리는 동안 DB 커넥션·행 잠금을 잡고 있음. 타임아웃 시 롤백해도 PG 승인은 남음 | 커넥션 풀 고갈, 보상 불가 |
-| 타임아웃 시 결과 조회 후 판단 | 승인된 결제를 살릴 수 있음 | 가짜 PG에 조회 API가 없고, 조회도 타임아웃날 수 있음 | 이번 범위에서는 "취소 후 실패"로 단순화. 실제 PG 연동 때 재검토 |
+| 타임아웃 시 결과 조회 후 판단 | 승인된 결제를 살릴 수 있음 | 조회도 타임아웃날 수 있고, 그동안 좌석을 계속 잡아 두어야 함 | "실패로 끝내고 취소"로 단순화. 조회는 승인을 살리는 데가 아니라 취소를 확인하는 데 씀([ADR 0015](./0015-check-unknown-payment-result.md)) |
 
 ## 결과
 
@@ -56,6 +58,6 @@
   동시 승인 10건 → PG 승인 호출 1번, 거절 → 선점 해제 후 다른 사용자 선점 가능, 타임아웃(300ms) → 1초 안에 실패 + PG 취소 1번 + 선점 해제,
   선점 만료 → PG 호출 0번, 남의 결제 승인 403, 버려진 요청 → EXPIRED, 끝나지 않은 승인 → APPROVAL_STUCK.
 - 한계
-  - 실제 PG가 없어 승인·취소 API의 실패 모드(취소 실패, 부분 취소, 웹훅)는 다루지 않았습니다. 승인 실패를 되돌리는 취소가 실패하면 경고 로그(`payment_cancel_failed`)만 남깁니다. 확정된 예약의 취소와 환불 재시도는 [ADR 0011](./0011-reservation-cancel-refund-before-resale.md)에 있습니다.
-  - 승인 도중 서버가 죽으면 request-ttl(10분)이 지날 때까지 그 결제는 "처리 중"(409)이고, 그 뒤 정리 작업이 PG 취소 후 실패 처리합니다. 그 사이 PG가 승인했다면 취소에 의존합니다.
+  - 실제 PG가 없어 승인과 취소 API의 실패 모드(취소 실패, 부분 취소, 웹훅)는 다루지 않았습니다. 승인 실패를 되돌리는 취소는 [ADR 0015](./0015-check-unknown-payment-result.md)의 확인 작업이 이어서 재시도합니다. 확정된 예약의 취소와 환불 재시도는 [ADR 0011](./0011-reservation-cancel-refund-before-resale.md)에 있습니다.
+  - 승인 도중 서버가 죽으면 request-ttl(10분)이 지날 때까지 그 결제는 "처리 중"(409)이고, 그 뒤 정리 작업이 PG 취소 후 실패 처리합니다. 그 사이 PG가 승인했는지는 확인 작업이 조회합니다.
   - 가짜 PG의 멱등 기록은 메모리에 있어 재시작하면 사라집니다.
