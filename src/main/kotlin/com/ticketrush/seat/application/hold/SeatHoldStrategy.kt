@@ -24,19 +24,29 @@ interface SeatHoldStrategy {
      */
     fun hold(concertId: Long, seatId: Long, userId: Long, ttl: Duration): LocalDateTime?
 
-    /** 선점한 본인일 때만 해제한다. 해제했으면 true. */
-    fun release(concertId: Long, seatId: Long, userId: Long): Boolean
+    /**
+     * 사용자가 직접 해제한다. 선점한 본인일 때만 풀고, 결제 승인이 진행 중([claimForConfirm] 뒤 window 안)이면 풀지 않는다.
+     * 확인과 해제는 한 번에(원자적으로) 일어나야 한다.
+     */
+    fun release(concertId: Long, seatId: Long, userId: Long): ReleaseResult
+
+    /** 결제가 끝난 뒤의 정리. 지금 선점이 [hold]와 같은 선점일 때만 해제한다. 승인 진행 여부는 보지 않는다. 이미 풀렸으면 아무것도 하지 않는다. */
+    fun releaseHold(concertId: Long, seatId: Long, hold: SeatHold)
 
     /**
-     * 예약 확정(결제) 직전에 호출한다. [userId]가 지금 유효한 선점자인지 확인하고, 그렇다면 선점이 최소 [window] 동안은
+     * 예약 확정(결제) 직전에 호출한다. 지금 유효한 선점이 [hold]와 같은 선점인지 확인하고, 그렇다면 선점이 최소 [window] 동안은
      * 만료되지 않도록 늘린다. 확인과 연장은 한 번에(원자적으로) 일어나야 한다. 그래야 "선점자 확인은 통과했는데 DB 확정 전에
-     * 선점이 만료돼 다른 사용자가 선점에 성공하는" 틈이 생기지 않는다. 선점자가 아니거나 이미 만료됐으면 false.
-     * 남은 시간이 [window]보다 길면 줄이지 않는다.
+     * 선점이 만료돼 다른 사용자가 선점에 성공하는" 틈이 생기지 않는다. 같은 선점이 아니거나 이미 만료됐으면 false.
+     * 남은 시간이 [window]보다 길면 줄이지 않는다. 성공하면 [window] 동안 사용자의 [release]를 막는다. 서버가 승인 도중 죽어도
+     * [window]가 지나면 저절로 풀린다.
      */
-    fun claimForConfirm(concertId: Long, seatId: Long, userId: Long, window: Duration): Boolean
+    fun claimForConfirm(concertId: Long, seatId: Long, hold: SeatHold, window: Duration): Boolean
+
+    /** 현재 유효한 선점. 없거나 만료됐으면 null. */
+    fun currentHold(concertId: Long, seatId: Long): SeatHold?
 
     /** 현재 유효한 선점자. 선점이 없거나 만료됐으면 null. */
-    fun holderOf(concertId: Long, seatId: Long): Long?
+    fun holderOf(concertId: Long, seatId: Long): Long? = currentHold(concertId, seatId)?.userId
 
     /** 좌석 목록 중 현재 선점 중인 좌석 ID (좌석 조회 화면에 HELD로 보여주기 위함). */
     fun heldSeatIds(concertId: Long, seats: List<Seat>): Set<Long>
@@ -44,6 +54,14 @@ interface SeatHoldStrategy {
     /** 만료된 선점을 정리하고 그 좌석들을 돌려준다. 만료를 구독자에게 알리는 데 쓴다. */
     fun releaseExpired(): List<ExpiredHold>
 }
+
+/**
+ * 선점 하나. [holdId]는 선점할 때마다 새로 만드는 값이라, 같은 사용자가 같은 좌석을 풀었다가 다시 잡으면 다른 선점이 된다.
+ * 이 값을 넣기 전 버전이 만든 선점과 결제는 null이고, null끼리만 같은 선점으로 본다 (docs/adr/0014).
+ */
+data class SeatHold(val userId: Long, val holdId: String?)
+
+enum class ReleaseResult { RELEASED, NOT_HOLDER, CONFIRMING }
 
 data class ExpiredHold(val concertId: Long, val seatId: Long)
 

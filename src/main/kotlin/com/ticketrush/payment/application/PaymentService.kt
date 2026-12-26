@@ -15,6 +15,7 @@ import com.ticketrush.payment.presentation.PaymentResponse
 import com.ticketrush.reservation.domain.Reservation
 import com.ticketrush.reservation.domain.ReservationStatus
 import com.ticketrush.reservation.infrastructure.ReservationRepository
+import com.ticketrush.seat.application.hold.SeatHold
 import com.ticketrush.seat.application.hold.SeatHoldService
 import com.ticketrush.seat.domain.SeatStatus
 import com.ticketrush.seat.infrastructure.SeatRepository
@@ -43,7 +44,7 @@ import java.util.concurrent.TimeoutException
  *    (user_id, Idempotency-Key) 유니크로 재시도해도 결제는 하나다.
  * 2. 결제 승인 [approve]:
  *    - approval_started_at을 조건부 UPDATE로 채운 요청만 진행 (동시 승인 요청에도 PG 호출은 1번)
- *    - 선점 확인 + 연장(claimForConfirm). 선점이 없으면 PG를 부르지 않고 실패
+ *    - 이 결제를 만든 선점이 그대로인지 확인 + 연장(claimForConfirm). 아니면 PG를 부르지 않고 실패. 승인 중에는 사용자가 선점을 풀 수 없다
  *    - 금액 재확인 후 PG 승인 호출 (타임아웃 payment.gateway-timeout)
  *    - 승인: 한 트랜잭션에서 좌석 SOLD + 예약 CONFIRMED(active_seat_id) + 결제 SUCCESS, 커밋 후 선점 해제
  *    - 거절·타임아웃·오류·확정 실패: 결제 FAILED + 예약 CANCELLED + 선점 해제. 승인됐을 수 있는 경우(타임아웃, 승인 후 확정 실패)는 PG 취소
@@ -90,7 +91,8 @@ class PaymentService(
         if (amount.compareTo(price) != 0) {
             throw BadRequestException("결제 금액이 좌석 가격과 다릅니다. (요청 $amount, 좌석 가격 $price)")
         }
-        if (seatHoldService.holderOf(target) != userId) {
+        val hold = seatHoldService.currentHold(target)
+        if (hold?.userId != userId) {
             throw ForbiddenException("좌석을 선점한 사용자만 결제를 요청할 수 있습니다. (seatId=$seatId)")
         }
 
@@ -113,6 +115,7 @@ class PaymentService(
                         userId = userId,
                         seatId = seatId,
                         idempotencyKey = key,
+                        holdId = hold.holdId,
                     ),
                 ).id!!
             }!!
@@ -139,7 +142,7 @@ class PaymentService(
         }
 
         val target = seatHoldService.findTarget(payment.seatId)
-        if (!seatHoldService.claimForConfirm(target, userId)) return fail(payment, "HOLD_EXPIRED", cancelAtGateway = false)
+        if (!seatHoldService.claimForConfirm(target, holdOf(payment))) return fail(payment, "HOLD_EXPIRED", cancelAtGateway = false)
 
         val price = seatRepository.findPrice(payment.seatId)
         if (price == null || payment.amount.compareTo(price) != 0) return fail(payment, "AMOUNT_MISMATCH", cancelAtGateway = false)
@@ -177,7 +180,7 @@ class PaymentService(
                 } catch (e: DataIntegrityViolationException) {
                     return fail(payment, "ALREADY_SOLD", cancelAtGateway = true)
                 }
-                seatHoldService.releaseAfterPayment(target, userId)
+                seatHoldService.releaseAfterPayment(target, holdOf(payment))
                 resultCounter("success").increment()
                 log.info(
                     "결제 승인, 예약 확정",
@@ -233,7 +236,7 @@ class PaymentService(
             p.reservation.status = ReservationStatus.CANCELLED
             p.reservation.activeSeatId = null
         }
-        seatHoldService.releaseAfterPayment(seatHoldService.findTarget(payment.seatId), payment.userId)
+        seatHoldService.releaseAfterPayment(seatHoldService.findTarget(payment.seatId), holdOf(payment))
         resultCounter(reason.substringBefore(':').lowercase()).increment()
         log.info(
             "결제 실패, 선점 해제",
@@ -263,6 +266,8 @@ class PaymentService(
             pgTransactionId = p.pgTransactionId,
         )
     }!!
+
+    private fun holdOf(payment: Payment) = SeatHold(payment.userId, payment.holdId)
 
     /** PG 쪽 멱등성 키. 결제마다 하나로 고정해, 우리 쪽에서 재시도해도 PG가 두 번 승인하지 않게 한다. */
     private fun gatewayKey(payment: Payment) = "ticketrush-payment-${payment.id}"

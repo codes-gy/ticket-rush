@@ -15,7 +15,7 @@
 
 ## 결정
 
-- **기본: Redis `SET seat:hold:{concertId}:{seatId} {userId} NX PX {ttl}`** (`RedisSeatHoldStrategy`).
+- **기본: Redis `SET seat:hold:{concertId}:{seatId} {userId}:{holdId} NX PX {ttl}`** (`RedisSeatHoldStrategy`). `holdId`는 선점마다 새로 만드는 값으로 [ADR 0014](./0014-hold-id-per-hold.md)에서 추가했습니다.
   - 같은 사용자의 재선점은 같은 Lua 스크립트에서 `GET` 비교로 멱등 처리(만료 연장 없음).
   - 해제는 값 비교 후 삭제(compare-and-delete Lua)라 본인만 해제할 수 있습니다. 만료는 키 TTL이 처리합니다.
   - 선점 중에는 DB에 쓰지 않습니다. DB 좌석 상태는 결제 확정 때만 `AVAILABLE → SOLD`로 바뀝니다.
@@ -24,17 +24,18 @@
   — 바뀐 행이 1이면 성공. 만료된 행은 정리 스케줄러(처음 10초, [ADR 0013](./0013-seat-stream-sse-redis-pubsub.md)부터 1초 주기)가 AVAILABLE로 되돌립니다.
 - 두 방식은 `SeatHoldStrategy` 인터페이스 뒤에 있고 `seat-hold.strategy`(기본 `redis`)로 바꿉니다. 입장 토큰 검증, SOLD 확인, 응답 변환은
   전략 밖(`SeatHoldService`)에서 공통으로 합니다.
-- **결제 확정 시 정합성 (두 전략 공통, `ReservationService.confirm`)**
-  1. 전략에 "요청자가 현재 선점자인지 확인 + 선점이 `seat-hold.confirm-window`(기본 30초) 이상 남도록 연장"을 한 번에 요청하고, 선점자가 아니면 403
-     (Redis: GET 비교 후 PEXPIRE Lua, DB: `held_by_user_id`·만료 조건을 건 UPDATE). 4차 리뷰에서 추가했습니다 — 아래 메모 참고
-  2. 한 트랜잭션에서 `UPDATE seats SET status='SOLD' WHERE id=? AND status<>'SOLD'`(0행이면 409) + 예약 INSERT
+- **결제 확정 시 정합성 (두 전략 공통, `PaymentService.approve`)**
+  1. 전략에 "결제를 만든 선점이 지금도 그대로인지 확인 + 선점이 `seat-hold.confirm-window`(기본 30초) 이상 남도록 연장"을 한 번에 요청하고, 아니면 PG를 부르지 않고 결제를 실패로 끝냄
+     (Redis: GET 비교 후 PEXPIRE Lua, DB: `held_by_user_id`, `hold_id`, 만료 조건을 건 UPDATE). 4차 리뷰에서 추가했습니다(아래 메모 참고)
+  2. PG가 승인하면 한 트랜잭션에서 `UPDATE seats SET status='SOLD' WHERE id=? AND status<>'SOLD'`(0행이면 실패 처리 후 PG 취소) + 예약 `CONFIRMED`
      (`reservations.active_seat_id` 유니크 — 유효 예약이면 seat_id, 취소되면 NULL)
   3. 커밋 후 선점 해제(Redis 키 삭제)
+  - 결제 단계가 생기기 전의 확정 메서드 `ReservationService.confirm`은 API에서 부르지 않고 테스트에서만 씁니다.
   - 확정이 confirm-window보다 오래 걸리거나, Redis 장애로 키가 사라지거나, 누군가 DB를 직접 고쳐 상태가 어긋나도,
     DB의 SOLD 조건부 UPDATE와 유니크 제약이 "한 좌석에 유효 예약 하나"를 보장합니다. Redis는 "누가 결제할 자격이 있나"를, DB는
     "누구에게 팔렸나"를 책임지고, 판매의 최종 판정은 항상 DB가 합니다.
 
-근거 코드: `src/main/kotlin/com/ticketrush/seat/application/hold/`, `SeatRepository.tryHold`/`markSold`, `reservation/application/ReservationService.kt`, `Reservation.activeSeatId`.
+근거 코드: `src/main/kotlin/com/ticketrush/seat/application/hold/`, `SeatRepository.tryHold`/`markSold`, `payment/application/PaymentService.kt`, `Reservation.activeSeatId`.
 
 ## 검토한 대안
 
@@ -68,7 +69,7 @@ DB 방식은 선점 요청 1건에 DB 트랜잭션이 약 2개, Redis 방식은 
 
 - 기본값은 `redis`입니다. `SEAT_HOLD_STRATEGY=db`로 바꾸면 Redis 없이도(대기열은 여전히 Redis 필요) 같은 API가 동작합니다.
 - Redis 전략에서 Redis 키가 유실되면 선점자는 좌석을 잃을 수 있지만, 이중 판매는 DB 안전망이 막습니다.
-- 선점 요청마다 좌석→콘서트 확인용 DB 조회가 1번 남아 있습니다 (Redis 전략에서도 DB 트랜잭션 대부분이 이 조회). 좌석 메타데이터 캐시가 다음 개선 후보입니다.
+- 선점 요청마다 좌석과 콘서트 확인용 DB 조회가 1번 남아 있습니다 (Redis 전략에서도 DB 트랜잭션 대부분이 이 조회). 선점에 성공하면 판매 여부를 다시 읽느라 1번 더 읽습니다([ADR 0014](./0014-hold-id-per-hold.md)). 좌석 메타데이터 캐시가 다음 개선 후보입니다.
 - 선점 수 제한(1인당 N석)은 [ADR 0012](./0012-per-user-hold-limit.md)에서 추가했습니다.
 
 ## 이후 변경 (4차 리뷰)

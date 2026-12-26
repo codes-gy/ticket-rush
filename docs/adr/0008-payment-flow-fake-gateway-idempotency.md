@@ -30,14 +30,15 @@
      처음에는 상태 enum에 `APPROVING`을 추가했는데, Hibernate 6이 만든 `payments_status_check`(PENDING·SUCCESS·FAILED만 허용)가 `ddl-auto: update`로는
      갱신되지 않아 기존 DB에서 UPDATE가 실패했습니다(테스트 5건 실패로 확인). 그래서 enum은 그대로 두고 시각 컬럼으로 바꿨습니다.
   3. PG 호출: 결제마다 고정된 PG 멱등성 키(`ticketrush-payment-{id}`)를 보냅니다. 실제 PG 연동 시 PG 측 중복 승인 방지에 씁니다.
-- **선점 보장**: 승인 직전에 `claimForConfirm`(4차 리뷰에서 추가, [ADR 0007](./0007-seat-hold-redis-set-nx.md))으로 선점자 확인 + `seat-hold.confirm-window`(30초) 연장을 한 번에 합니다.
+- **선점 보장**: 승인 직전에 `claimForConfirm`(4차 리뷰에서 추가, [ADR 0007](./0007-seat-hold-redis-set-nx.md))으로 선점 확인 + `seat-hold.confirm-window`(30초) 연장을 한 번에 합니다.
+  결제를 만든 선점과 지금 선점이 같은지 비교하고, 승인 중에는 사용자의 해제를 막습니다([ADR 0014](./0014-hold-id-per-hold.md)).
   선점이 없으면 PG를 부르지 않고 `HOLD_EXPIRED`로 실패합니다. PG 타임아웃(`payment.gateway-timeout`, 5초)은 confirm-window보다 짧게 둡니다.
 - **실패·타임아웃 보상**: 결제 `FAILED` + 사유 코드, 예약 `CANCELLED`, 선점 해제. "PG는 승인했을 수도 있는" 경우(타임아웃, 오류, 승인 금액 불일치, 승인 후 좌석 확정 실패)는 PG `cancel`을 먼저 부릅니다.
   PG 호출은 가상 스레드에서 돌리고 `Future.get(timeout)`으로 기다려, PG가 늦어도 요청 스레드는 타임아웃 시간만큼만 묶입니다.
 - **버려진 결제 요청**: 예약은 확정 때만 `active_seat_id`를 채워서 PENDING 결제가 좌석을 막지 않습니다. `payment.request-ttl`(10분)이 지난 PENDING은 주기 작업이 `EXPIRED`로 정리합니다.
   승인을 시작했는데 request-ttl이 지나도록 끝나지 않은 결제(승인 도중 서버 종료 등)는 PG 취소 후 `APPROVAL_STUCK`으로 정리합니다.
 
-근거 코드: `payment/application/PaymentService.kt`, `payment/application/gateway/`, `payment/domain/Payment.kt`, `PaymentRepository.markApproving`.
+근거 코드: `payment/application/PaymentService.kt`, `payment/application/gateway/`, `payment/domain/Payment.kt`, `PaymentRepository.markApprovalStarted`.
 
 ## 검토한 대안
 

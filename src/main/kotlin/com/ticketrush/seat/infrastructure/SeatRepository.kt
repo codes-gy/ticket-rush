@@ -27,13 +27,14 @@ interface SeatRepository : JpaRepository<Seat, Long> {
      */
     @Modifying(clearAutomatically = true)
     @Query(
-        "update Seat s set s.status = :held, s.heldByUserId = :userId, s.holdExpiresAt = :expiresAt, " +
-            "s.version = s.version + 1 " +
+        "update Seat s set s.status = :held, s.heldByUserId = :userId, s.holdId = :holdId, s.holdExpiresAt = :expiresAt, " +
+            "s.holdConfirmingUntil = null, s.version = s.version + 1 " +
             "where s.id = :seatId and (s.status = :available or (s.status = :held and s.holdExpiresAt < :now))",
     )
     fun tryHold(
         @Param("seatId") seatId: Long,
         @Param("userId") userId: Long,
+        @Param("holdId") holdId: String,
         @Param("now") now: LocalDateTime,
         @Param("expiresAt") expiresAt: LocalDateTime,
         @Param("available") available: SeatStatus = SeatStatus.AVAILABLE,
@@ -44,31 +45,51 @@ interface SeatRepository : JpaRepository<Seat, Long> {
     @Query("select s.price from Seat s where s.id = :seatId")
     fun findPrice(@Param("seatId") seatId: Long): java.math.BigDecimal?
 
-    /** 확정 전 선점 연장. 본인의 유효한 선점이고 남은 시간이 [until]보다 짧을 때만 [until]로 늘린다. */
+    /**
+     * 확정 전 선점 확인 + 연장 + 승인 중 표시. [holdId]까지 같은 유효한 선점일 때만 바뀐다. 남은 시간이 [until]보다 길면 줄이지 않는다.
+     * [holdId]가 null이면 고유 값이 없던 버전의 선점만 해당한다.
+     */
     @Modifying(clearAutomatically = true)
     @Query(
-        "update Seat s set s.holdExpiresAt = :until, s.version = s.version + 1 " +
+        "update Seat s set s.holdExpiresAt = case when s.holdExpiresAt < :until then :until else s.holdExpiresAt end, " +
+            "s.holdConfirmingUntil = :until, s.version = s.version + 1 " +
             "where s.id = :seatId and s.status = :held and s.heldByUserId = :userId " +
-            "and s.holdExpiresAt > :now and s.holdExpiresAt < :until",
+            "and s.holdId is not distinct from :holdId and s.holdExpiresAt > :now",
     )
-    fun extendHold(
+    fun claimHold(
         @Param("seatId") seatId: Long,
         @Param("userId") userId: Long,
+        @Param("holdId") holdId: String?,
         @Param("now") now: LocalDateTime,
         @Param("until") until: LocalDateTime,
         @Param("held") held: SeatStatus = SeatStatus.HELD,
     ): Int
 
-    /** 선점한 본인만 해제할 수 있다 (held_by_user_id 조건). */
+    /** 사용자의 해제. 선점한 본인이고 결제 승인이 진행 중이 아닐 때만 바뀐다. */
     @Modifying(clearAutomatically = true)
     @Query(
-        "update Seat s set s.status = :available, s.heldByUserId = null, s.holdExpiresAt = null, " +
-            "s.version = s.version + 1 " +
-            "where s.id = :seatId and s.status = :held and s.heldByUserId = :userId",
+        "update Seat s set s.status = :available, $CLEAR_HOLD, s.version = s.version + 1 " +
+            "where s.id = :seatId and s.status = :held and s.heldByUserId = :userId " +
+            "and (s.holdConfirmingUntil is null or s.holdConfirmingUntil <= :now)",
+    )
+    fun releaseHoldByUser(
+        @Param("seatId") seatId: Long,
+        @Param("userId") userId: Long,
+        @Param("now") now: LocalDateTime,
+        @Param("available") available: SeatStatus = SeatStatus.AVAILABLE,
+        @Param("held") held: SeatStatus = SeatStatus.HELD,
+    ): Int
+
+    /** 결제가 끝난 뒤의 해제. [holdId]까지 같은 선점일 때만 바뀐다. */
+    @Modifying(clearAutomatically = true)
+    @Query(
+        "update Seat s set s.status = :available, $CLEAR_HOLD, s.version = s.version + 1 " +
+            "where s.id = :seatId and s.status = :held and s.heldByUserId = :userId and s.holdId is not distinct from :holdId",
     )
     fun releaseHold(
         @Param("seatId") seatId: Long,
         @Param("userId") userId: Long,
+        @Param("holdId") holdId: String?,
         @Param("available") available: SeatStatus = SeatStatus.AVAILABLE,
         @Param("held") held: SeatStatus = SeatStatus.HELD,
     ): Int
@@ -78,7 +99,8 @@ interface SeatRepository : JpaRepository<Seat, Long> {
      * 선점 시점에도 만료 여부를 보지만, 만료를 구독자에게 알리고 통계를 맞추려고 주기적으로 정리한다.
      */
     @Query(
-        "update seats set status = 'AVAILABLE', held_by_user_id = null, hold_expires_at = null, version = version + 1 " +
+        "update seats set status = 'AVAILABLE', held_by_user_id = null, hold_id = null, hold_expires_at = null, " +
+            "hold_confirming_until = null, version = version + 1 " +
             "where status = 'HELD' and hold_expires_at < :now returning concert_id, id",
         nativeQuery = true,
     )
@@ -100,8 +122,7 @@ interface SeatRepository : JpaRepository<Seat, Long> {
     /** 결제 확정. 이미 SOLD면 0을 돌려줘 이중 판매를 막는다. 선점 정보도 함께 지운다. */
     @Modifying(clearAutomatically = true)
     @Query(
-        "update Seat s set s.status = :sold, s.heldByUserId = null, s.holdExpiresAt = null, " +
-            "s.version = s.version + 1 " +
+        "update Seat s set s.status = :sold, $CLEAR_HOLD, s.version = s.version + 1 " +
             "where s.id = :seatId and s.status <> :sold",
     )
     fun markSold(@Param("seatId") seatId: Long, @Param("sold") sold: SeatStatus = SeatStatus.SOLD): Int
@@ -114,4 +135,8 @@ interface SeatRepository : JpaRepository<Seat, Long> {
         @Param("available") available: SeatStatus = SeatStatus.AVAILABLE,
         @Param("sold") sold: SeatStatus = SeatStatus.SOLD,
     ): Int
+
+    companion object {
+        const val CLEAR_HOLD = "s.heldByUserId = null, s.holdId = null, s.holdExpiresAt = null, s.holdConfirmingUntil = null"
+    }
 }
