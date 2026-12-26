@@ -34,7 +34,11 @@ async function call(method, path, { token, body, headers } = {}) {
     body: body && JSON.stringify(body),
   });
   const text = await res.text();
-  return { status: res.status, body: text ? JSON.parse(text) : null };
+  try {
+    return { status: res.status, body: text ? JSON.parse(text) : null };
+  } catch {
+    throw new Error(`${method} ${path}: ${res.status} JSON이 아닌 응답 ${text.slice(0, 200)}`);
+  }
 }
 
 async function must(...args) {
@@ -55,6 +59,7 @@ const login = async (email) => (await must("POST", "/api/auth/login", { body: { 
 async function watchSeats(concertId, onSeat) {
   const abort = new AbortController();
   const res = await fetch(`${API}/api/concerts/${concertId}/seats/stream`, { signal: abort.signal });
+  if (!res.ok) throw new Error(`좌석 현황 구독 실패: ${res.status}`);
   const done = (async () => {
     let buffer = "";
     for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
@@ -95,7 +100,9 @@ const users = await Promise.all(
 say(`1. 대기열: ${USERS}명이 동시에 등록`);
 await Promise.all(users.map((u) => must("POST", `/api/queue/${concert.id}/enter`, { token: u.token })));
 let allowed = 0;
+const deadline = Date.now() + 60_000;
 while (allowed < USERS) {
+  if (Date.now() > deadline) throw new Error(`60초 안에 모두 입장하지 못함: ${allowed}/${USERS}명`);
   await wait(500);
   await Promise.all(
     users.filter((u) => !u.entry).map(async (u) => {
@@ -119,6 +126,7 @@ const holds = await Promise.all(
 );
 say(`   200 ${count(holds, 200)}건, 409 ${count(holds, 409)}건`);
 const winner = users[holds.findIndex((r) => r.status === 200)];
+if (!winner) throw new Error(`선점에 성공한 요청이 없음: ${JSON.stringify(holds[0])}`);
 
 say(`\n3. 결제: 선점한 ${winner.name}이 같은 키로 10번 요청하고 10번 승인`);
 const key = `demo-${RUN}`;
