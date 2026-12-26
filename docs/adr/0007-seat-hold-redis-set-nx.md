@@ -21,7 +21,7 @@
   - 선점 중에는 DB에 쓰지 않습니다. DB 좌석 상태는 결제 확정 때만 `AVAILABLE → SOLD`로 바뀝니다.
 - **비교 기준: DB 조건부 UPDATE** (`DbSeatHoldStrategy`, `seat-hold.strategy=db`).
   `UPDATE seats SET status='HELD', held_by_user_id=?, hold_expires_at=? WHERE id=? AND (status='AVAILABLE' OR (status='HELD' AND hold_expires_at < now))`
-  — 바뀐 행이 1이면 성공. 만료된 행은 10초 주기 정리 스케줄러가 AVAILABLE로 되돌립니다.
+  — 바뀐 행이 1이면 성공. 만료된 행은 정리 스케줄러(처음 10초, [ADR 0013](./0013-seat-stream-sse-redis-pubsub.md)부터 1초 주기)가 AVAILABLE로 되돌립니다.
 - 두 방식은 `SeatHoldStrategy` 인터페이스 뒤에 있고 `seat-hold.strategy`(기본 `redis`)로 바꿉니다. 입장 토큰 검증, SOLD 확인, 응답 변환은
   전략 밖(`SeatHoldService`)에서 공통으로 합니다.
 - **결제 확정 시 정합성 (두 전략 공통, `ReservationService.confirm`)**
@@ -69,7 +69,7 @@ DB 방식은 선점 요청 1건에 DB 트랜잭션이 약 2개, Redis 방식은 
 - 기본값은 `redis`입니다. `SEAT_HOLD_STRATEGY=db`로 바꾸면 Redis 없이도(대기열은 여전히 Redis 필요) 같은 API가 동작합니다.
 - Redis 전략에서 Redis 키가 유실되면 선점자는 좌석을 잃을 수 있지만, 이중 판매는 DB 안전망이 막습니다.
 - 선점 요청마다 좌석→콘서트 확인용 DB 조회가 1번 남아 있습니다 (Redis 전략에서도 DB 트랜잭션 대부분이 이 조회). 좌석 메타데이터 캐시가 다음 개선 후보입니다.
-- 선점 수 제한(1인당 N석)은 아직 없습니다.
+- 선점 수 제한(1인당 N석)은 [ADR 0012](./0012-per-user-hold-limit.md)에서 추가했습니다.
 
 ## 이후 변경 (4차 리뷰)
 
