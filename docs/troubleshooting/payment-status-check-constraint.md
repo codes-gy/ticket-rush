@@ -34,4 +34,4 @@
 
 측정 방법: `gradle:8.10-jdk21` 컨테이너에서 `./gradlew test`, 2차부터 쓰던 스키마가 남은 `postgres:16-alpine` 컨테이너와 `redis:7-alpine`.
 
-남은 위험: 앞으로 다른 enum에 값을 추가해도 같은 문제가 납니다. Flyway/Liquibase 도입 전까지는 enum 값 추가 시 기존 DB 제약을 직접 확인해야 합니다(README 한계).
+남은 위험: 앞으로 다른 enum에 값을 추가해도 같은 문제가 납니다. 지금은 Flyway를 쓰므로 enum 값을 추가할 때 같은 마이그레이션에서 check 제약도 바꿉니다([스키마 마이그레이션](../db-migration.md)).

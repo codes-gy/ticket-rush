@@ -9,7 +9,7 @@ spring:
 
   jpa:
     hibernate:
-      ddl-auto: update # 개발 초기 단계 한정. 스키마가 안정화되면 Flyway/Liquibase 마이그레이션으로 전환 예정
+      ddl-auto: validate # 스키마는 Flyway(db/migration)만 바꾼다. 엔티티와 다르면 기동이 실패한다. docs/adr/0010 참고
     show-sql: ${JPA_SHOW_SQL:false} # true면 SQL이 로거를 거치지 않고 stdout에 바로 찍혀 JSON 로그 줄 사이에 섞인다
     properties:
       hibernate:

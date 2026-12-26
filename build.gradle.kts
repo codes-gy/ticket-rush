@@ -28,6 +28,10 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     runtimeOnly("org.postgresql:postgresql")
 
+    // 스키마 마이그레이션 (docs/adr/0010). PostgreSQL 지원은 Flyway 10부터 별도 모듈이다.
+    implementation("org.flywaydb:flyway-core")
+    runtimeOnly("org.flywaydb:flyway-database-postgresql")
+
     // Redis (대기열 ZSET, 추후 좌석 선점 TTL/분산 락에 사용 예정)
     implementation("org.springframework.boot:spring-boot-starter-data-redis")
 
