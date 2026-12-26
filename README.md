@@ -229,6 +229,7 @@ docker run --rm --network <네트워크> -v "$PWD:/work" -w /work \
 | `PaymentFlowTest` (12) | 결제 성공 흐름, 금액 검증, 비선점자 403, 멱등성 키(재요청·동시 20건), 동시 승인 10건 → PG 1회, 거절·타임아웃 시 선점 해제·PG 취소, 선점 만료, 정리 작업 |
 | `ReservationCancelTest` (9) | 취소와 재판매, 동시 취소, 취소와 새 구매 경합, PG 실패와 지연 뒤 재시도, 권한, 목록과 상세 |
 | `RedisSeatStreamTest` / `DbSeatStreamTest` (6 + 6) | 구독 직후 전체 상태, 선점과 해제와 만료와 판매와 취소 알림, 서버 두 대 사이 전달, 놓친 알림 보정, DB 커넥션을 붙잡지 않음, 없는 공연 404 |
+| `SeatStreamHubTest` (1) | 읽기 오류가 나도 주기 작업이 계속됨 |
 | `PaymentBypassTest` (2) | 결제 없이 확정하는 API 없음, `Idempotency-Key` 누락 400 |
 | `ObservabilityTest` (5) | 선점·대기열 지표, health·prometheus 노출, 민감 엔드포인트 차단, JSON 로그 |
 | `SeatDuplicateRegistrationTest` (1) | 같은 좌석 두 번 등록 → 409 |

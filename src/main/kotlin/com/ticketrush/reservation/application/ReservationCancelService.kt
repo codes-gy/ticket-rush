@@ -43,6 +43,10 @@ class ReservationCancelService(
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
+    init {
+        require(paymentProperties.refundLease > paymentProperties.gatewayTimeout) { "payment.refund-lease는 payment.gateway-timeout보다 길어야 합니다." }
+    }
+
     fun cancel(userId: Long, reservationId: Long): ReservationDetailResponse {
         val reservation = reservationService.findOne(userId, reservationId)
         when (reservation.status) {

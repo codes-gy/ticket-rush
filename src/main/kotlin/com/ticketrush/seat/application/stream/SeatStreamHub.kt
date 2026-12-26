@@ -35,11 +35,16 @@ class SeatStreamHub(
 
     init {
         val flushMs = properties.flushInterval.toMillis()
-        worker.scheduleWithFixedDelay({ rooms.keys.forEach(::flush) }, flushMs, flushMs, TimeUnit.MILLISECONDS)
+        worker.scheduleWithFixedDelay({ rooms.keys.forEach { id -> guarded { flush(id) } } }, flushMs, flushMs, TimeUnit.MILLISECONDS)
         val heartbeatMs = properties.heartbeatInterval.toMillis()
         worker.scheduleWithFixedDelay(
-            { rooms.values.forEach { room -> room.subscribers.forEach { it.ping() } } }, heartbeatMs, heartbeatMs, TimeUnit.MILLISECONDS,
+            { rooms.values.forEach { room -> guarded { room.subscribers.forEach { it.ping() } } } }, heartbeatMs, heartbeatMs, TimeUnit.MILLISECONDS,
         )
+    }
+
+    /** 예외가 밖으로 나가면 이후 주기 실행이 조용히 멈추므로, 공연 하나의 실패를 여기서 끝낸다. */
+    private fun guarded(task: () -> Unit) {
+        runCatching(task).onFailure { log.warn("좌석 현황 주기 작업 실패", it) }
     }
 
     fun subscribe(concertId: Long): SseEmitter {
