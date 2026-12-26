@@ -91,7 +91,10 @@ class PaymentGatewayCheckService(
         }
 
         val next = if (result == SETTLED) null else LocalDateTime.now().plus(properties.unknownCheckInterval)
-        transactionTemplate.execute { paymentRepository.finishGatewayCheck(paymentId, leaseUntil, next) }
+        if (transactionTemplate.execute { paymentRepository.finishGatewayCheck(paymentId, leaseUntil, next) } != 1) {
+            log.warn("PG 상태 확인이 유효 시간을 넘겨 다른 서버가 이어받음", kv("event", "payment_check_lease_lost"), kv("paymentId", paymentId))
+            return
+        }
         counter(result).increment()
         if (result == SETTLED) log.info("PG에 남은 승인 없음을 확인", kv("event", "payment_check_settled"), kv("paymentId", paymentId))
     }

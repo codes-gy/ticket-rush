@@ -292,6 +292,37 @@ class PaymentGatewayCheckTest {
     }
 
     @Test
+    fun `확인이 너무 오래 걸려 다른 서버가 이어받았으면 결과를 저장하지도 세지도 않는다`() {
+        val id = timedOutThenApproved()
+        gateway.cancel("ticketrush-payment-$id", "test")
+        makeWatched(id)
+        // 조회하는 사이 유효 시간이 지나 다른 서버가 권한을 새로 잡은 상태
+        doAnswer {
+            jdbcTemplate.update("update payments set gateway_next_check_at = localtimestamp + interval '2 hours' where id = ?", id)
+            it.callRealMethod()
+        }.doCallRealMethod().`when`(gateway).lookup(anyString())
+        val settledBefore = checks("settled")
+
+        check(id)
+
+        assertThat(checks("settled")).isEqualTo(settledBefore)
+        assertThat(payment(id).gatewayNextCheckAt).isAfter(LocalDateTime.now().plusMinutes(90))
+    }
+
+    @Test
+    fun `PG가 거절한 것으로 확인되면 지켜보는 시간을 기다리지 않고 끝낸다`() {
+        val id = requestPayment(FakePaymentGateway.METHOD_DECLINE)
+        gateway.approve(PaymentApproveRequest(id, "ticketrush-payment-$id", price, FakePaymentGateway.METHOD_DECLINE))
+        jdbcTemplate.update("update payments set approval_started_at = localtimestamp - interval '1 hour' where id = ?", id)
+        paymentService.expireStalePayments()
+        assertThat(pending(id)).isTrue()
+
+        check(id)
+
+        assertThat(pending(id)).isFalse()
+    }
+
+    @Test
     fun `성공한 결제와 PG가 거절한 결제는 확인 대상이 아니다`() {
         val declined = requestPayment(FakePaymentGateway.METHOD_DECLINE)
         assertThat(paymentService.approve(userId, declined).cancelPending).isFalse()
