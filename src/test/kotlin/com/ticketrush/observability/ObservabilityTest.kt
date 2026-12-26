@@ -97,6 +97,7 @@ class ObservabilityTest {
             .andReturn().response.getContentAsString(StandardCharsets.UTF_8)
         assertThat(body).contains("ticketrush_seat_hold_total")
         assertThat(body).contains("ticketrush_payment_total")
+        assertThat(body).contains("ticketrush_payment_gateway_check_total", "ticketrush_payment_unsettled{", "ticketrush_payment_unsettled_oldest_seconds")
         assertThat(body).contains("ticketrush_queue_active_concerts")
     }
 

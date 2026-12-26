@@ -66,4 +66,6 @@ tasks.withType<Test> {
     useJUnitPlatform()
     // 캐시된 테스트 컨텍스트마다 커넥션 풀(10개)이 남는다. PostgreSQL 기본 한도(100개)를 넘지 않게 오래된 컨텍스트부터 닫는다.
     systemProperty("spring.test.context.cache.maxSize", "6")
+    // 캐시된 다른 컨텍스트의 주기 작업이 같은 DB의 결제를 먼저 확인하지 않게 한다. 확인은 테스트에서 직접 부른다.
+    systemProperty("payment.unknown-sweep-interval-ms", "3600000")
 }

@@ -84,6 +84,17 @@ class Payment(
 
     @Column(name = "refunded_at")
     var refundedAt: LocalDateTime? = null
+
+    /** 승인을 요청했지만 PG에 승인이 남았는지 모르는 채로 실패 처리한 시각. 확인이 끝나도 남긴다 (docs/adr/0015). */
+    @Column(name = "gateway_unknown_at")
+    var gatewayUnknownAt: LocalDateTime? = null
+
+    /**
+     * PG 상태를 다음에 확인할 시각. null이면 확인할 것이 없다. 확인을 시작하는 서버가 이 값을 뒤로 미뤄 권한을 잡으므로,
+     * 도중에 죽어도 그 시각이 지나면 다른 서버가 이어받는다.
+     */
+    @Column(name = "gateway_next_check_at")
+    var gatewayNextCheckAt: LocalDateTime? = null
 }
 
 enum class PaymentStatus { PENDING, SUCCESS, FAILED, REFUNDED }

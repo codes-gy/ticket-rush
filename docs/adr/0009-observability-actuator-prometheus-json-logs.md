@@ -19,6 +19,9 @@
   | `ticketrush_queue_waiting` | gauge | `concertId` (대기열이 있는 콘서트만) | `QueueMetrics` (5초마다 ZCARD) |
   | `ticketrush_queue_active_concerts` | gauge | — | `QueueMetrics` |
   | `ticketrush_payment_total` | counter | `result`=success·declined·pg_timeout·pg_error·hold_expired·amount_mismatch·already_sold·expired·approval_stuck | `PaymentService` |
+  | `ticketrush_payment_gateway_check_total` | counter | `result`=cancelled, waiting, settled, error | `PaymentGatewayCheckService` ([ADR 0015](./0015-check-unknown-payment-result.md)) |
+  | `ticketrush_payment_unsettled` | gauge | 없음 | 위와 같음. 확인 중인 결제 수 |
+  | `ticketrush_payment_unsettled_oldest_seconds` | gauge | 없음 | 위와 같음. 가장 오래된 확인 대상의 경과 시간 |
   - 결과 태그 값은 0건이어도 보이도록 시작할 때 미리 등록합니다.
   - 대기열 게이지는 스크레이프마다 Redis를 부르지 않도록 주기적으로 읽어 둔 값을 내보냅니다. 읽기만 하므로 인스턴스마다 돌아도 됩니다.
 - **JSON 로그**: `logstash-logback-encoder`의 `LogstashEncoder`로 콘솔에 JSON 한 줄씩 씁니다(`logback-spring.xml`). 결제 이벤트는

@@ -30,4 +30,6 @@ data class PaymentResponse(
     /** FAILED일 때 사유 코드. */
     val failureReason: String?,
     val pgTransactionId: String?,
+    /** FAILED인데 PG에 승인이 남았을 수 있어 확인하고 취소하는 중이면 true. 좌석은 이미 풀렸고, 이 결제가 다시 성공으로 바뀌지는 않는다. */
+    val cancelPending: Boolean,
 )
