@@ -49,4 +49,8 @@ class Reservation(
         protected set
 }
 
-enum class ReservationStatus { PENDING, CONFIRMED, CANCELLED }
+/**
+ * PENDING -> CONFIRMED | CANCELLED(결제 실패), CONFIRMED -> CANCELLING(환불 중) -> CANCELLED.
+ * CANCELLING인 동안에는 좌석이 SOLD로 남고 activeSeatId도 유지된다. 값을 추가할 때는 check 제약도 마이그레이션으로 바꾼다.
+ */
+enum class ReservationStatus { PENDING, CONFIRMED, CANCELLING, CANCELLED }

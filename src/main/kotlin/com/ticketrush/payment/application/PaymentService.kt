@@ -135,7 +135,7 @@ class PaymentService(
             if (current.status == PaymentStatus.PENDING) {
                 throw ConflictException("결제 승인을 처리하고 있습니다. 잠시 후 결과를 다시 조회해주세요. (paymentId=$paymentId)")
             }
-            return current // SUCCESS/FAILED: 처음 결과를 그대로 돌려준다 (멱등)
+            return current // SUCCESS/FAILED/REFUNDED: 처음 결과를 그대로 돌려준다 (멱등)
         }
 
         val target = seatHoldService.findTarget(payment.seatId)
@@ -177,7 +177,7 @@ class PaymentService(
                 } catch (e: DataIntegrityViolationException) {
                     return fail(payment, "ALREADY_SOLD", cancelAtGateway = true)
                 }
-                seatHoldService.strategy.release(target.concertId, target.seatId, userId)
+                seatHoldService.releaseAfterPayment(target, userId)
                 resultCounter("success").increment()
                 log.info(
                     "결제 승인, 예약 확정",
@@ -186,6 +186,15 @@ class PaymentService(
                 load(paymentId)
             }
         }
+    }
+
+    /**
+     * 승인된 결제를 PG에서 취소한다. 트랜잭션 밖에서 부르고, 실패나 타임아웃이면 예외를 던진다. 우리 쪽 상태는 바꾸지 않는다.
+     * 언제 부르고 결과를 어떻게 남길지는 예약 취소(ReservationCancelService)가 정한다.
+     */
+    fun refund(payment: Payment) {
+        val future = CompletableFuture.runAsync({ gateway.cancel(gatewayKey(payment), "USER_CANCEL") }, gatewayExecutor)
+        future.get(properties.gatewayTimeout.toMillis(), TimeUnit.MILLISECONDS)
     }
 
     /**
@@ -224,8 +233,7 @@ class PaymentService(
             p.reservation.status = ReservationStatus.CANCELLED
             p.reservation.activeSeatId = null
         }
-        val target = seatHoldService.findTarget(payment.seatId)
-        seatHoldService.strategy.release(target.concertId, target.seatId, payment.userId)
+        seatHoldService.releaseAfterPayment(seatHoldService.findTarget(payment.seatId), payment.userId)
         resultCounter(reason.substringBefore(':').lowercase()).increment()
         log.info(
             "결제 실패, 선점 해제",

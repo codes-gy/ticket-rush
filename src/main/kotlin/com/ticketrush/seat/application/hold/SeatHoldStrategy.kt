@@ -1,5 +1,6 @@
 package com.ticketrush.seat.application.hold
 
+import com.ticketrush.common.exception.ConflictException
 import com.ticketrush.seat.domain.Seat
 import java.time.Duration
 import java.time.LocalDateTime
@@ -17,6 +18,9 @@ interface SeatHoldStrategy {
     /**
      * 좌석을 [ttl] 동안 선점한다. 성공하면 선점 만료 시각을, 이미 다른 사용자가 선점 중이면 null을 돌려준다.
      * 같은 사용자가 이미 선점 중이면 성공으로 보고 기존 만료 시각을 돌려준다 (연장하지 않는 멱등 동작).
+     *
+     * 이 공연에서 [userId]가 선점 중인 좌석과 산 좌석의 합이 `seat-hold.max-per-user`를 넘게 되면 선점하지 않고
+     * [SeatHoldLimitExceededException]을 던진다. 같은 사용자가 동시에 여러 요청을 보내도 넘지 않아야 한다 (docs/adr/0012).
      */
     fun hold(concertId: Long, seatId: Long, userId: Long, ttl: Duration): LocalDateTime?
 
@@ -37,6 +41,11 @@ interface SeatHoldStrategy {
     /** 좌석 목록 중 현재 선점 중인 좌석 ID (좌석 조회 화면에 HELD로 보여주기 위함). */
     fun heldSeatIds(concertId: Long, seats: List<Seat>): Set<Long>
 
-    /** 만료된 선점 정리. TTL로 자동 만료되는 구현은 할 일이 없다. 정리한 개수를 돌려준다. */
-    fun releaseExpired(): Int = 0
+    /** 만료된 선점을 정리하고 그 좌석들을 돌려준다. 만료를 구독자에게 알리는 데 쓴다. */
+    fun releaseExpired(): List<ExpiredHold>
 }
+
+data class ExpiredHold(val concertId: Long, val seatId: Long)
+
+class SeatHoldLimitExceededException(limit: Int) :
+    ConflictException("한 공연에서 선점하거나 예매할 수 있는 좌석은 ${limit}석까지입니다.")

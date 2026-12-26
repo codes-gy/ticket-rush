@@ -2,6 +2,7 @@ package com.ticketrush.common.exception
 
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.http.HttpStatus
+import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.MethodArgumentNotValidException
 import org.springframework.web.bind.ServletRequestBindingException
@@ -13,9 +14,10 @@ data class ErrorResponse(val message: String)
 @RestControllerAdvice
 class GlobalExceptionHandler {
 
+    /** SSE 구독(Accept: text/event-stream)에서도 오류 본문을 쓸 수 있도록 형식을 JSON으로 정해 둔다. */
     @ExceptionHandler(NotFoundException::class)
     fun handleNotFound(e: NotFoundException): ResponseEntity<ErrorResponse> =
-        ResponseEntity.status(HttpStatus.NOT_FOUND).body(ErrorResponse(e.message ?: "리소스를 찾을 수 없습니다."))
+        ResponseEntity.status(HttpStatus.NOT_FOUND).contentType(MediaType.APPLICATION_JSON).body(ErrorResponse(e.message ?: "리소스를 찾을 수 없습니다."))
 
     @ExceptionHandler(ConflictException::class)
     fun handleConflict(e: ConflictException): ResponseEntity<ErrorResponse> =

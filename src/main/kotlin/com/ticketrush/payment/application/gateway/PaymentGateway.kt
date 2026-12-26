@@ -9,6 +9,7 @@ import java.math.BigDecimal
  * 구현체 계약
  * - [approve]는 같은 [PaymentApproveRequest.idempotencyKey]로 다시 불려도 승인을 한 번만 해야 한다 (PG 측 멱등성).
  * - 응답이 늦을 수 있다. 타임아웃은 호출하는 쪽(PaymentService)이 건다.
+ * - [cancel]은 예약 취소(환불)에도 쓴다. 응답을 못 받으면 같은 키로 다시 부르므로, 여러 번 불려도 환불은 한 번만 해야 한다.
  * - [cancel]은 승인됐는지 모르는 상태(타임아웃)나 승인 후 확정 실패 시 보상으로 부른다. 승인 기록이 없어도 오류 없이 끝나야 한다.
  */
 interface PaymentGateway {

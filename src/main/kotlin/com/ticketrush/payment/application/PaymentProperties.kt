@@ -16,6 +16,11 @@ class PaymentProperties {
     /** 승인되지 않은 결제 요청(PENDING)을 실패로 정리하기까지의 시간. */
     var requestTtl: Duration = Duration.ofMinutes(10)
 
+    /**
+     * 환불(PG 취소)을 시작하고 이 시간이 지나도 끝나지 않으면 끊긴 것으로 보고 다시 시도한다. gateway-timeout보다 길어야 한다.
+     */
+    var refundLease: Duration = Duration.ofMinutes(1)
+
     val fake = Fake()
 
     class Fake {
