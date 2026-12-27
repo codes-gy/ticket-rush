@@ -11,6 +11,7 @@ jobs:
   build:
     name: Build & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # 보통 4분. 멈춘 테스트가 기본 제한(6시간)까지 돌지 않게 한다
 
     services:
       postgres:

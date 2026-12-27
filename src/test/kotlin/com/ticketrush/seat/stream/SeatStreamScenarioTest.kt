@@ -86,7 +86,8 @@ abstract class SeatStreamScenarioTest {
 
         init {
             val response = http.send(
-                HttpRequest.newBuilder(URI("http://localhost:$port/api/concerts/$concertId/seats/stream")).header("Accept", "text/event-stream").build(),
+                HttpRequest.newBuilder(URI("http://localhost:$port/api/concerts/$concertId/seats/stream")).header("Accept", "text/event-stream")
+                    .timeout(Duration.ofSeconds(10)).build(), // 응답이 없으면 끝없이 기다리지 않고 실패한다
                 HttpResponse.BodyHandlers.ofInputStream(),
             )
             assertThat(response.statusCode()).isEqualTo(200)
